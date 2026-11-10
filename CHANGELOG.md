@@ -2,6 +2,22 @@
 
 All notable changes to unmicro, the Dev7 / Micro (`.cryptedmicro`) decryptor.
 
+## 5.1.2
+
+### Changed
+- **11 more recovered operator keys.** The sealed key list grows from 103
+  to 114, from keys the Chattering Magpies typed into their own bot while
+  Rho-9 was watching. They are tried first in every search, like the rest,
+  so files locked with any of them open in seconds.
+- **New license key.** As with every release, this build is sealed under a
+  new key; the 5.1.1 key does not open it. Victims with a confirmed case get
+  the new key from recon@rho-9.com, same as before.
+
+### Tested
+- `--self-test` (sealed-blob integrity) and `--list-keys` under the new
+  key; the old key is refused. The test suite, including the end-to-end
+  engine tests, with the new key.
+
 ## 5.1.1
 
 ### Fixed
