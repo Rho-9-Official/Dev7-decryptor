@@ -2,6 +2,37 @@
 
 All notable changes to unmicro, the Dev7 / Micro (`.cryptedmicro`) decryptor.
 
+## Unreleased (5.2.0)
+
+### Added
+- **MICRO_V2 files open.** Builds of the bot from November 2026 write
+  `"MICRO_V2" | salt | iv | ciphertext | tag` and derive the key with
+  PBKDF2-HMAC-SHA512 at 750,000 rounds over the salt XOR a constant mask
+  (format taken from the decompiled bot). Until now unmicro read the salt from
+  the first byte of these files, so no key could open them: a victim's two
+  GIFs that 5.1.1 left locked open in seconds with a recovered key. The
+  tag decides the format, so a MICRO_V2 file goes to the GCM search at any
+  length and is never tried as ECB. Both GCM formats can sit in one folder.
+- **`--gcm-brute`, with `--min-len` / `--max-len` (default 1 to 7).** The
+  incremental brute force over `--charset`, now for the GCM files too, after
+  every other method. Resumable with `--checkpoint FILE` (position saved to
+  `FILE.gcm` every 30 seconds and on Ctrl+C; a saved position never passes a
+  key that was found). The speed is measured as it runs and the time for each
+  length, and for everything up to `--max-len`, is printed. Each guess is a
+  full key stretch, so this is for short keys: on an RTX 3060, 4 characters
+  take hours, 5 take weeks, 7 take centuries (see the README).
+- **GPU PBKDF2-HMAC-SHA512** for MICRO_V2, about 450 keys a second at the
+  full 750,000 rounds on an RTX 3060. The GPU self-test now checks both hashes
+  against hashlib, including the full round count of each format.
+- `--self-test` checks a published PBKDF2-HMAC-SHA512 vector.
+- The window's scan summary labels MICRO_V2 files.
+
+### Tested
+- 162 tests (26 new: MICRO_V2 layout, block-aligned and streamed probes,
+  mixed formats, brute order, checkpoint resume and hit safety, CLI end to end,
+  GPU SHA-512 against hashlib). The victim's two MICRO_V2 GIFs recovered with
+  `--gpu`, tag verified.
+
 ## 5.1.2
 
 ### Changed

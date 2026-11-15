@@ -582,6 +582,47 @@ any open-ended search starts. Whatever is still closed then goes through the
 ECB search, and anything that does not open as ECB, or that a GCM key from
 the same machine opens, is treated as GCM.
 
+### MICRO_V2 (5.2)
+
+Builds of the bot seen from November 2026 tag each file and use a heavier
+key stretch:
+
+```
+file       = "MICRO_V2" | salt(16) | iv(12) | ciphertext | tag(16)
+key        = PBKDF2-HMAC-SHA512(keyString as UTF-8, salt XOR mask, 750000 rounds, 32 bytes)
+mask       = 7e9a1f4cd3568b2e1144f039ac6705be   (a constant of the bot)
+cipher     = AES/GCM/NoPadding, 128-bit tag
+```
+
+A MICRO_V2 file is the original length plus 52 bytes. The tag says what it
+is, so it goes to the GCM search at any length and is never tried as ECB.
+Everything above about GCM files applies; only the key stretch differs, and
+both formats can be mixed in one folder. The recovered keys work on these too.
+Before 5.2, unmicro read the salt from the first byte of these files, so no
+key, even the right one, could open them.
+
+### Brute force on the GCM files (`--gcm-brute`, 5.2)
+
+`--gcm-brute` adds every string from `--min-len` (default 1) to `--max-len`
+(default 7) characters over `--charset` to the GCM search, after the other
+methods. Each guess is checked against one probe file, since a single
+`!micro` run uses one key for every file. With `--checkpoint FILE` the position
+is saved (to `FILE.gcm`) every 30 seconds and on Ctrl+C, and the same search
+picks up where it stopped, without repeating the tiers before it.
+
+Every guess costs a full key stretch, so this is only practical for short
+keys. Measured on an RTX 3060 with `--gpu` (MICRO_V2, 2 MB probe):
+
+| Alphabet (`--charset`) | Size | up to 4 | up to 5 | up to 6 | up to 7 |
+|---|---|---|---|---|---|
+| observed | 61 | 9 hours | 24 days | 4.0 years | 244 years |
+| turkish (default) | 67 | 14 hours | 38 days | 7.0 years | 470 years |
+| full | 77 | 24 hours | 76 days | 16 years | 1,242 years |
+
+That is about 415 keys a second; the older GCM format (SHA-256, 600,000
+rounds) is about three times faster. The time for each length is printed
+as the search reaches it, from the speed measured on this machine.
+
 ---
 
 ## How well it works

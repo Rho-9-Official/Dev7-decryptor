@@ -754,7 +754,7 @@ def run_gui():
                         done = True
                         break
                     p, size = it
-                    fmt = guess_format(size)
+                    fmt = guess_format(size, p)
                     tot['n'] += 1
                     tot['b'] += size
                     tot['kinds'][fmt] = tot['kinds'].get(fmt, 0) + 1

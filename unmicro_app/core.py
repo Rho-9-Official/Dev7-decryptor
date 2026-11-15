@@ -588,9 +588,18 @@ def find_encrypted(paths, recursive=True, cancel=None, limit=200000):
                         return
 
 
-def guess_format(size):
+def guess_format(size, path=None):
+    """Format label for the scan summary. With path, the first bytes are
+    read too, since a MICRO_V2 file can be any length."""
     if size == 0:
         return 'empty (damaged)'
+    if path is not None and size >= 8:
+        try:
+            with open(path, 'rb') as fh:
+                if fh.read(8) == b'MICRO_V2':
+                    return 'newest (MICRO_V2, AES-GCM)' if size >= 52 else 'too short (damaged)'
+        except OSError:
+            pass
     if size % 16 == 0:
         return 'older (AES-ECB)' if size >= 16 else 'too short (damaged)'
     if size >= 44:

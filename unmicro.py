@@ -38,12 +38,31 @@ GCM_TAG_LEN = 16
 GCM_OVERHEAD = GCM_SALT_LEN + GCM_IV_LEN + GCM_TAG_LEN
 GCM_MIN_LEN = GCM_OVERHEAD
 GCM_KDF_ITERS = 600000
+GCM_KDF_HASH = 'sha256'
+# Later !micro builds (seen in the bot from 2026-11) tag the file instead:
+# "MICRO_V2" | salt(16) | iv(12) | ciphertext | tag(16), key =
+# PBKDF2-HMAC-SHA512(typed key as UTF-8, stored salt XOR V2_SALT_MASK,
+# 750000, 32 bytes). The mask is a constant of the bot (same in every
+# build seen so far), applied before the salt reaches PBKDF2.
+V2_MAGIC = b'MICRO_V2'
+V2_SALT_MASK = bytes.fromhex('7e9a1f4cd3568b2e1144f039ac6705be')
+V2_KDF_ITERS = 750000
+V2_KDF_HASH = 'sha512'
+GCM_V2_MIN_LEN = len(V2_MAGIC) + 16 + 12 + 16
 GCM_KDF_CACHE_CAP = 200000
 GCM_READ_CHUNK = 1 << 20
 # Key-search tiers that are run against GCM files. Every guess costs a full
 # 600,000-round PBKDF2 there, so the open-ended generators (fitted model,
 # structural brute) are left to the ECB files.
 GCM_TIERS = ('supplied keys', 'wordlist', 'recovered operator keys', 'scavenged strings', 'recovered key variants')
+# --gcm-brute adds 'GCM brute len=N' tiers: every string of N characters
+# over --charset, resumable with --checkpoint. Each guess is checked
+# against one probe file rather than GCM_PROBES, since the key stretch is
+# the whole cost and a single !micro run uses one key for every file.
+GCM_BRUTE_PREFIX = 'GCM brute len='
+GCM_BRUTE_PROBES = 1
+GCM_BRUTE_MAX_LEN = 7
+GCM_CKPT_EVERY_SECS = 30
 # A GCM guess is checked against GCM_PROBES files at a time. For the bounded
 # tiers below, a miss on those files moves on to the next GCM_PROBES, up to
 # GCM_ROTATE_FILES files in all, so one truncated or foreign file among the
@@ -109,7 +128,7 @@ PLAIN_METHODS = {
 }
 
 def plain_method(name):
-    if name.startswith('structural brute len='):
+    if name.startswith('structural brute len=') or name.startswith('GCM brute len='):
         return 'every possible key of %s characters' % name.rsplit('=', 1)[1]
     return PLAIN_METHODS.get(name, name)
 
@@ -400,10 +419,12 @@ def summarize_methods(names):
         out.append('every possible key of %d to %d characters (slow, may not finish)' % (min(lengths), max(lengths)) if len(lengths) > 1 else 'every possible key of %d characters (slow)' % lengths[0])
     return out
 
-def next_step_hint(brute, dumb_brute, any_ecb):
+def next_step_hint(brute, dumb_brute, any_ecb, gcm_brute=True):
     """What to try next, in words, for files that no key has opened."""
     if not brute:
         return 'search harder. Run again at the Standard level (--brute), which also tries likely variations of the known keys.'
+    if not any_ecb and not gcm_brute:
+        return 'brute force the newer files (--gcm-brute --gpu, with --checkpoint FILE so it can resume; short keys only, each guess is slow), search a memory dump, pagefile or hibernation file for the key (--scavenge FILE), or supply a key you know (--key).'
     if not any_ecb:
         return 'search a memory dump, pagefile or hibernation file for the key (--scavenge FILE), or supply a key you know (--key).'
     if not dumb_brute:
@@ -1228,6 +1249,14 @@ def self_test():
             print('  PBKDF2-SHA256 vector: FAIL')
             return 1
         print('  PBKDF2-SHA256 vector: OK')
+        # MICRO_V2's KDF, against the widely published PBKDF2-HMAC-SHA512
+        # vector ("password", "salt", 1 round, 64 bytes).
+        want_dk = bytes.fromhex('867f70cf1ade02cff3752599a3a53dc4af34c7a669815ae5d513554e1c8cf252'
+                                'c02d470a285a0501bad999bfe943c08f050235d7d68b1da55e63f73b60a57fce')
+        if hashlib.pbkdf2_hmac('sha512', b'password', b'salt', 1, 64) != want_dk:
+            print('  PBKDF2-SHA512 vector: FAIL')
+            return 1
+        print('  PBKDF2-SHA512 vector: OK')
         k = bytes.fromhex('feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308')
         iv = bytes.fromhex('cafebabefacedbaddecaf888')
         p = bytes.fromhex('d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72'
@@ -1427,6 +1456,8 @@ def classify_damage(path, size):
                 tail = _read_exact(fh, DAMAGE_ZERO_RUN)
     except OSError as e:
         return ('unreadable', 'cannot read: %s' % e)
+    if gcm_prefix_len(head) and size < GCM_V2_MIN_LEN:
+        return ('stub', 'MICRO_V2 file of %d bytes is under the %d byte minimum' % (size, GCM_V2_MIN_LEN))
     if len(head) == 16 and head == b'\x00' * 16:
         return ('zero-head', 'first 16 bytes are all zero')
     if len(tail) == DAMAGE_ZERO_RUN and tail == b'\x00' * DAMAGE_ZERO_RUN:
@@ -1514,23 +1545,52 @@ def print_damage_summary(damaged, report=None, limit=10):
     print('  problem and they cannot be unlocked. They have not been deleted or changed.')
 
 _KDF_CACHE = collections.OrderedDict()
+_V2_HEAD_CACHE = {}
+
+# What PBKDF2 is run over for one GCM file: hash name, round count and the
+# salt as PBKDF2 sees it (for MICRO_V2, already unmasked). gcm_header()
+# returns one of these where it used to return the bare salt; anything that
+# takes a "salt" also still takes bare bytes, meaning the first GCM format.
+GcmKdf = collections.namedtuple('GcmKdf', 'hash iters salt')
+
+def gcm_kdf_params(salt):
+    if isinstance(salt, GcmKdf):
+        return salt
+    return GcmKdf(GCM_KDF_HASH, GCM_KDF_ITERS, bytes(salt))
+
+def v2_kdf(stored_salt):
+    return GcmKdf(V2_KDF_HASH, V2_KDF_ITERS, bytes(a ^ V2_SALT_MASK[i % len(V2_SALT_MASK)] for i, a in enumerate(stored_salt)))
+
+def is_micro_v2(path):
+    """True when the file starts with the MICRO_V2 tag. Such a file is
+    always AES-GCM, whatever its length, and never the ECB format."""
+    hit = _V2_HEAD_CACHE.get(path)
+    if hit is None:
+        try:
+            with open(long_path(path), 'rb') as fh:
+                hit = fh.read(len(V2_MAGIC)) == V2_MAGIC
+        except OSError:
+            hit = False
+        _V2_HEAD_CACHE[path] = hit
+    return hit
 
 def _gcm_password(key_string):
-    # Java's PBKDF2WithHmacSHA256 feeds the char[] in as UTF-8.
+    # Java's PBKDF2WithHmacSHA256/512 feeds the char[] in as UTF-8.
     return key_string.encode('utf-8', 'replace')
 
 def gcm_kdf(key_string, salt):
-    return hashlib.pbkdf2_hmac('sha256', _gcm_password(key_string), bytes(salt), GCM_KDF_ITERS, 32)
+    kdf = gcm_kdf_params(salt)
+    return hashlib.pbkdf2_hmac(kdf.hash, _gcm_password(key_string), kdf.salt, kdf.iters, 32)
 
 def _kdf_remember(key_string, salt, dk):
-    _KDF_CACHE[(key_string, bytes(salt))] = dk
+    _KDF_CACHE[(key_string, gcm_kdf_params(salt))] = dk
     if len(_KDF_CACHE) > GCM_KDF_CACHE_CAP:
         _KDF_CACHE.popitem(last=False)
 
 def gcm_derive_key(key_string, salt):
     """PBKDF2 is the expensive part of every GCM file, so a derived key is
     kept once proved and reused by the later write pass."""
-    dk = _KDF_CACHE.get((key_string, bytes(salt)))
+    dk = _KDF_CACHE.get((key_string, gcm_kdf_params(salt)))
     if dk is None:
         dk = gcm_kdf(key_string, salt)
         _kdf_remember(key_string, salt, dk)
@@ -1545,20 +1605,36 @@ def _read_exact(fh, n):
         buf.extend(part)
     return bytes(buf)
 
+def gcm_prefix_len(head):
+    """Bytes before the salt: the MICRO_V2 tag, or nothing."""
+    return len(V2_MAGIC) if bytes(head[:len(V2_MAGIC)]) == V2_MAGIC else 0
+
+def gcm_split(data):
+    """(kdf, iv, body, tag) of a whole GCM file held in memory."""
+    pre = gcm_prefix_len(data)
+    if len(data) < pre + GCM_MIN_LEN:
+        raise ValueError('too short to be an AES-GCM file (%d bytes)' % len(data))
+    salt = data[pre:pre + GCM_SALT_LEN]
+    kdf = v2_kdf(salt) if pre else gcm_kdf_params(salt)
+    body = pre + GCM_SALT_LEN + GCM_IV_LEN
+    return (kdf, data[pre + GCM_SALT_LEN:body], data[body:-GCM_TAG_LEN], data[-GCM_TAG_LEN:])
+
 def gcm_header(path):
-    """(size, salt, iv, tag) for a GCM-shaped file. Raises OSError or
-    ValueError."""
+    """(size, kdf, iv, tag) for a GCM-shaped file, kdf a GcmKdf for the
+    format the file is in. Raises OSError or ValueError."""
     with open(long_path(path), 'rb') as fh:
         fh.seek(0, 2)
         size = fh.tell()
-        if size < GCM_MIN_LEN:
-            raise ValueError('too short to be an AES-GCM file (%d bytes)' % size)
         fh.seek(0)
+        pre = gcm_prefix_len(_read_exact(fh, len(V2_MAGIC)))
+        if size < pre + GCM_MIN_LEN:
+            raise ValueError('too short to be an AES-GCM file (%d bytes)' % size)
+        fh.seek(pre)
         salt = _read_exact(fh, GCM_SALT_LEN)
         iv = _read_exact(fh, GCM_IV_LEN)
         fh.seek(size - GCM_TAG_LEN)
         tag = _read_exact(fh, GCM_TAG_LEN)
-    return (size, salt, iv, tag)
+    return (size, v2_kdf(salt) if pre else gcm_kdf_params(salt), iv, tag)
 
 def gcm_stream(path, size, iv, tag, dk, keep=True, sink=None):
     """Run GCM over the file body under derived key dk. Returns
@@ -1570,10 +1646,11 @@ def gcm_stream(path, size, iv, tag, dk, keep=True, sink=None):
         _init_backend()
     ctx = _gcm_new(dk, iv, tag)
     out = [] if keep else None
-    remaining = size - GCM_OVERHEAD
     try:
         with open(long_path(path), 'rb') as fh:
-            fh.seek(GCM_SALT_LEN + GCM_IV_LEN)
+            pre = gcm_prefix_len(_read_exact(fh, len(V2_MAGIC)))
+            remaining = size - pre - GCM_OVERHEAD
+            fh.seek(pre + GCM_SALT_LEN + GCM_IV_LEN)
             while remaining > 0:
                 chunk = _read_exact(fh, min(GCM_READ_CHUNK, remaining))
                 if not chunk:
@@ -1624,7 +1701,7 @@ def decrypt_file(path, key_string, verify=True, scheme='ecb'):
     """scheme: 'ecb' (original !micro), 'gcm' (newer !micro), or 'auto'
     (GCM first when the file is long enough, then ECB if the length allows
     it). Returns (plaintext, verified, error)."""
-    if scheme == 'gcm':
+    if scheme == 'gcm' or is_micro_v2(path):
         return _decrypt_gcm(path, key_string)
     if scheme == 'auto':
         size = file_size(path)
@@ -2214,6 +2291,49 @@ def build_plan(brute=False, deep=False, dumb=False, extra=None, wordlist=None, s
             plan.append(('structural brute len=%d' % length, lambda L=length, A=alpha: get_model().gen_dumb_len(L, alphabet=A)))
     return plan
 
+def gen_strings_from(alpha, length, start=0):
+    """Every string of length characters over alpha, in itertools.product
+    order, from index start on. Starting mid-way costs nothing, so a
+    resumed run does not have to replay what it already tried."""
+    n = len(alpha)
+    left = n ** length - start
+    if length < 1 or left <= 0:
+        return
+    idx = []
+    x = start
+    for _ in range(length):
+        idx.append(x % n)
+        x //= n
+    idx.reverse()
+    cur = [alpha[i] for i in idx]
+    while left:
+        yield ''.join(cur)
+        left -= 1
+        j = length - 1
+        while j >= 0:
+            idx[j] += 1
+            if idx[j] < n:
+                cur[j] = alpha[idx[j]]
+                break
+            idx[j] = 0
+            cur[j] = alpha[0]
+            j -= 1
+
+class GcmBruteTier(object):
+    """Plan factory for one 'GCM brute len=N' tier. Called with the index
+    to start from; size is the number of candidates in the tier."""
+
+    def __init__(self, length, alpha):
+        self.length = length
+        self.alpha = list(alpha)
+        self.size = len(self.alpha) ** length
+
+    def __call__(self, start=0):
+        return gen_strings_from(self.alpha, self.length, start)
+
+def gcm_brute_tiers(alpha, min_len=1, max_len=GCM_BRUTE_MAX_LEN):
+    return [('%s%d' % (GCM_BRUTE_PREFIX, n), GcmBruteTier(n, alpha)) for n in range(max(1, min_len), max_len + 1)]
+
 def probe_size_bounds():
     """(floor, ceiling) in bytes for the files used as key probes. A large
     file is far less likely to be a stub or a stray fragment than the
@@ -2624,9 +2744,7 @@ def _gcm_probe(path):
         else:
             with open(long_path(path), 'rb') as fh:
                 data = fh.read()
-            if len(data) < GCM_MIN_LEN:
-                raise ValueError('too short to be an AES-GCM file')
-            hit = (data[:GCM_SALT_LEN], data[GCM_SALT_LEN:GCM_SALT_LEN + GCM_IV_LEN], data[GCM_SALT_LEN + GCM_IV_LEN:-GCM_TAG_LEN], data[-GCM_TAG_LEN:])
+            hit = gcm_split(data)
         _GCM_PROBE_CACHE[path] = hit
         if len(_GCM_PROBE_CACHE) > GCM_PROBE_CACHE_CAP:
             _GCM_PROBE_CACHE.popitem(last=False)
@@ -2696,7 +2814,7 @@ def _gcm_gpu_chunk(gpu, chunk, probe_paths, pool, workers, should_stop=None):
             salt = gcm_header(path)[1]
         except (OSError, ValueError):
             continue
-        pairs = list(zip(left, gpu.derive_keys(left, salt)))
+        pairs = list(zip(left, gpu.derive_keys(left, [salt] * len(left))))
         opened = set()
         for w in range(0, len(pairs), wave):
             if should_stop is not None and should_stop():
@@ -2748,31 +2866,119 @@ def _fmt_duration(secs):
         return '%.0f seconds' % secs
     if secs < 5400:
         return '%.0f minutes' % (secs / 60.0)
-    return '%.1f hours' % (secs / 3600.0)
+    if secs < 172800:
+        return '%.1f hours' % (secs / 3600.0)
+    if secs < 63115200:
+        return '%.1f days' % (secs / 86400.0)
+    return '%s years' % fmt_count(secs / 31557600.0)
 
-def sweep_gcm(files, plan, workers=1, limit=None, quiet=False, probed=None, gpu=None):
+def _gcm_ckpt_sig(order, tiers):
+    """Identifies one GCM search: the probe files' key-stretch inputs and
+    the plan, alphabet included. A checkpoint from any other search (other
+    files, a later pass over the files still closed, another --charset) does
+    not match and is ignored."""
+    h = hashlib.blake2b(digest_size=8)
+    for path in order:
+        try:
+            kdf = gcm_header(path)[1]
+        except (OSError, ValueError):
+            continue
+        h.update(('%s:%d:' % (kdf.hash, kdf.iters)).encode('ascii') + kdf.salt)
+    for name, factory in tiers:
+        h.update(name.encode('utf-8') + b'\0')
+        if isinstance(factory, GcmBruteTier):
+            h.update(''.join(factory.alpha).encode('utf-8') + b'\0')
+    return h.hexdigest()
+
+def _gcm_ckpt_load(path, sig):
+    """(tier name, candidates of it already checked, guesses tried) or
+    (None, 0, 0)."""
+    if not path:
+        return (None, 0, 0)
+    try:
+        import json
+        with open(long_path(path), 'r', encoding='utf-8') as fh:
+            d = json.load(fh)
+        if d.get('sig') == sig and d.get('kind') == 'gcm':
+            return (d.get('tier'), int(d['consumed']), int(d['tried']))
+    except Exception:
+        pass
+    return (None, 0, 0)
+
+def _gcm_ckpt_save(path, sig, tier_name, consumed, tried):
+    if not path:
+        return
+    try:
+        import json
+        tmp = path + '.tmp'
+        with open(long_path(tmp), 'w', encoding='utf-8') as fh:
+            json.dump({'kind': 'gcm', 'sig': sig, 'tier': tier_name, 'consumed': consumed, 'tried': tried, 'saved': time.strftime('%Y-%m-%d %H:%M:%S')}, fh)
+        os.replace(long_path(tmp), long_path(path))
+    except OSError:
+        pass
+
+def sweep_gcm(files, plan, workers=1, limit=None, quiet=False, probed=None, gpu=None, checkpoint=None):
     """Returns (found keys, guesses tried). probed, when given, is a set
     that collects every file a guess was actually checked against. gpu, a
-    GpuPBKDF2 that has passed its self-test, takes over the PBKDF2."""
+    GpuPBKDF2 that has passed its self-test, takes over the PBKDF2.
+    checkpoint, a file path, makes the 'GCM brute' tiers resumable: the
+    position is saved as the sweep goes and picked up again by the same
+    search, and the tiers before it are not repeated."""
     order = gcm_probe_order(files)
     if not order:
         return ([], 0)
     if probed is None:
         probed = set()
-    tiers = [(n, f) for n, f in plan if n in GCM_TIERS]
+    tiers = [(n, f) for n, f in plan if n in GCM_TIERS or n.startswith(GCM_BRUTE_PREFIX)]
+    sig = _gcm_ckpt_sig(order, tiers) if checkpoint else None
+    resume_tier, resume_at, resume_tried = _gcm_ckpt_load(checkpoint, sig)
+    if resume_tier not in [n for n, _ in tiers] or not resume_tier.startswith(GCM_BRUTE_PREFIX):
+        resume_tier, resume_at, resume_tried = (None, 0, 0)
+    elif not quiet:
+        STATUS.say('  Resuming the AES-GCM search from %s: %s at %s, %s guesses already tried.' % (checkpoint, plain_method(resume_tier), fmt_count(resume_at), fmt_count(resume_tried)))
     _gcm_worker_init()
     pool = _make_pool(workers, _gcm_worker_init)
     first_seen = BoundedSeen()
-    tried = 0
+    tried = resume_tried
     t0 = time.time()
+    rate_from = tried
     chunk_size = cpu_chunk = max(1, workers) * 4
     if gpu is not None:
         chunk_size = max(chunk_size, gpu.batch)
     carry = []
+    skipping = resume_tier is not None
+    # (tier, candidates fully checked, tried) of the brute tier under way,
+    # written out on the way out however the sweep ends, Ctrl+C included.
+    ckpt_state = None
+    # Speed of the brute tiers, for the time estimates, from full chunks
+    # only: a GPU launch takes as long for a few guesses as for a whole
+    # batch, so a short tier or a partial chunk says nothing about it.
+    brute_full = [0, 0.0]
+    brute_sizes = {f.length: f.size for _, f in tiers if isinstance(f, GcmBruteTier)}
+
+    def brute_rate():
+        return brute_full[0] / brute_full[1] if brute_full[0] and brute_full[1] > 0 else 0.0
+
+    def brute_eta(length, left):
+        """(keys a second, seconds left in this length, seconds left up to
+        the longest length, that length), or None before any speed is known."""
+        rate = brute_rate()
+        if rate <= 0:
+            return None
+        later = sum(sz for n, sz in brute_sizes.items() if n > length)
+        return (rate, left / rate, (left + later) / rate, max(brute_sizes))
     try:
         for name, factory in tiers:
+            if skipping:
+                if name != resume_tier:
+                    continue
+                skipping = False
+            brute = name.startswith(GCM_BRUTE_PREFIX)
             tier_start = tried
             found = []
+            start_at = resume_at if brute and name == resume_tier else 0
+            consumed = start_at
+            last_save = time.time()
             if name in GCM_ROTATE_TIERS:
                 # Bounded and small, so it is listed once and replayed
                 # against each further pair of files.
@@ -2784,10 +2990,20 @@ def sweep_gcm(files, plan, workers=1, limit=None, quiet=False, probed=None, gpu=
             probes = []
             STATUS.method(tiers.index((name, factory)) + 1, len(tiers))
             for r in range(rounds):
-                probes = order[r * GCM_PROBES:(r + 1) * GCM_PROBES]
+                probes = order[:GCM_BRUTE_PROBES] if brute else order[r * GCM_PROBES:(r + 1) * GCM_PROBES]
                 if not probes:
                     break
-                gen = iter(cands) if cands is not None else factory()
+                eta_said = False
+                if brute:
+                    gen = factory(start_at)
+                    if not quiet:
+                        est = brute_eta(factory.length, factory.size - start_at)
+                        eta = (', roughly %s at this machine\'s speed' % _fmt_duration(est[1])) if est else ''
+                        STATUS.say('  Trying %s: %s keys%s.' % (plain_method(name), fmt_count(factory.size - start_at), eta))
+                        STATUS.say('  Press Ctrl+C at any time to pause.')
+                        eta_said = est is not None
+                else:
+                    gen = iter(cands) if cands is not None else factory()
                 seen = first_seen if r == 0 else BoundedSeen()
                 if name == 'recovered key variants' and not quiet:
                     gen = list(gen)
@@ -2800,19 +3016,30 @@ def sweep_gcm(files, plan, workers=1, limit=None, quiet=False, probed=None, gpu=
                     # Guesses a pause cut short come first, already in seen.
                     chunk, carry = (carry[:chunk_size], carry[chunk_size:])
                     for cand in gen if len(chunk) < chunk_size else ():
-                        if not cand or cand in seen:
+                        if brute:
+                            # Every string here is new, and a seen set over
+                            # billions of them would only cost memory.
+                            consumed += 1
+                        elif not cand or cand in seen:
                             continue
-                        seen.add(cand)
+                        else:
+                            seen.add(cand)
                         chunk.append(cand)
                         if len(chunk) >= chunk_size:
                             break
                     if limit:
-                        chunk = chunk[:max(0, limit - tried)]
+                        over = len(chunk) - max(0, limit - tried)
+                        if over > 0:
+                            if brute:
+                                carry = chunk[len(chunk) - over:] + carry
+                            chunk = chunk[:len(chunk) - over]
                     if not chunk:
                         break
                     probed.update(probes)
                     hits = None
                     cut = []
+                    chunk_t0 = time.time()
+                    full = len(chunk) >= chunk_size
                     if gpu is not None:
                         try:
                             hits, cut = _gcm_gpu_chunk(gpu, chunk, probes, pool, workers, should_stop=lambda: STATUS.pause_requested)
@@ -2827,18 +3054,38 @@ def sweep_gcm(files, plan, workers=1, limit=None, quiet=False, probed=None, gpu=
                     elif hits is None:
                         hits = _gcm_worker_chunk((chunk, probes))
                     tried += len(chunk) - len(cut)
+                    if brute and full and not cut:
+                        brute_full[0] += len(chunk)
+                        brute_full[1] += time.time() - chunk_t0
                     carry = cut + carry
                     for cand, _path, salt, dk in hits:
                         _kdf_remember(cand, salt, dk)
                         if cand not in found:
                             found.append(cand)
+                    # The saved position never passes a chunk with a hit, so
+                    # a run resumed from it finds that key again.
+                    if brute and not found and checkpoint:
+                        ckpt_state = (name, consumed - len(carry), tried)
+                        if time.time() - last_save >= GCM_CKPT_EVERY_SECS:
+                            _gcm_ckpt_save(checkpoint, sig, *ckpt_state)
+                            last_save = time.time()
+                    if brute and not eta_said and not quiet:
+                        est = brute_eta(factory.length, factory.size - (consumed - len(carry)))
+                        if est:
+                            eta_said = True
+                            STATUS.say('  At %s keys a second: about %s more for this length, %s for every length up to %s characters.' % (fmt_count(est[0]), _fmt_duration(est[1]), _fmt_duration(est[2]), est[3]))
+                            if not checkpoint and est[2] > 3600:
+                                STATUS.say('  Add --checkpoint FILE so a stopped run can resume instead of starting over.')
                     if not quiet:
-                        STATUS.progress(name, tried, tried / max(time.time() - t0, 0.001), gcm=True)
+                        STATUS.progress(name, tried, (tried - rate_from) / max(time.time() - t0, 0.001), gcm=True)
                     STATUS.check_pause()
                     if found or (limit and tried >= limit):
                         break
                 if found or (limit and tried >= limit):
                     break
+            if brute and not found and checkpoint:
+                ckpt_state = (name, consumed - len(carry), tried)
+                _gcm_ckpt_save(checkpoint, sig, *ckpt_state)
             if not quiet:
                 spread = ''
                 if cands is not None and rounds > 1:
@@ -2850,6 +3097,8 @@ def sweep_gcm(files, plan, workers=1, limit=None, quiet=False, probed=None, gpu=
             if limit and tried >= limit:
                 return ([], tried)
     finally:
+        if ckpt_state is not None:
+            _gcm_ckpt_save(checkpoint, sig, *ckpt_state)
         if pool:
             pool.terminate()
             pool.join()
@@ -2920,7 +3169,7 @@ def map_gcm_keys_to_files(files, keys, workers=1, quiet=False, gpu=None):
         mapping[k].sort(key=lambda p: order.get(p, 0))
     return mapping
 
-def find_all_gcm_keys(files, plan, workers=1, limit=None, quiet=False, max_passes=8, on_part=None, probed=None, later_plan=None, gpu=None):
+def find_all_gcm_keys(files, plan, workers=1, limit=None, quiet=False, max_passes=8, on_part=None, probed=None, later_plan=None, gpu=None, checkpoint=None):
     """on_part(mapping_part) is called as soon as each found key has been
     mapped, so a caller interrupted later still has every file matched so
     far. later_plan, when given, replaces plan once a key has opened
@@ -2950,7 +3199,7 @@ def find_all_gcm_keys(files, plan, workers=1, limit=None, quiet=False, max_passe
             else:
                 print('  %d file(s) are not opened by the key found so far. Looking for another key' % len(remaining))
                 print('  for them (some may have been locked with a different key):')
-        found, tried = sweep_gcm(remaining, pass_plan, workers=workers, limit=budget, quiet=quiet, probed=probed, gpu=gpu)
+        found, tried = sweep_gcm(remaining, pass_plan, workers=workers, limit=budget, quiet=quiet, probed=probed, gpu=gpu, checkpoint=checkpoint)
         tried_total += tried
         fresh = [k for k in found if k not in mapping]
         if not fresh:
@@ -3593,10 +3842,160 @@ __kernel void pbkdf2_sha256_rounds(__global uint* state, const uint n, const uin
 # How long one rounds launch aims to take. Short enough to stay well clear
 # of a display watchdog (about 2 seconds on Windows), long enough that the
 # launch overhead does not count.
+# PBKDF2-HMAC-SHA512 for the MICRO_V2 files, laid out like the SHA-256
+# kernel above: per item state[32*gid + 0..7] inner pad state, 8..15 outer
+# pad state, 16..23 the last U, 24..31 the running XOR T, as 64-bit words.
+# Only the first 32 bytes of T are used (one PBKDF2 block, AES-256 key).
+_GPU_PBKDF2_SHA512_KERNEL = r'''
+__constant ulong K512[80] = {
+    0x428a2f98d728ae22UL,0x7137449123ef65cdUL,0xb5c0fbcfec4d3b2fUL,0xe9b5dba58189dbbcUL,0x3956c25bf348b538UL,
+    0x59f111f1b605d019UL,0x923f82a4af194f9bUL,0xab1c5ed5da6d8118UL,0xd807aa98a3030242UL,0x12835b0145706fbeUL,
+    0x243185be4ee4b28cUL,0x550c7dc3d5ffb4e2UL,0x72be5d74f27b896fUL,0x80deb1fe3b1696b1UL,0x9bdc06a725c71235UL,
+    0xc19bf174cf692694UL,0xe49b69c19ef14ad2UL,0xefbe4786384f25e3UL,0x0fc19dc68b8cd5b5UL,0x240ca1cc77ac9c65UL,
+    0x2de92c6f592b0275UL,0x4a7484aa6ea6e483UL,0x5cb0a9dcbd41fbd4UL,0x76f988da831153b5UL,0x983e5152ee66dfabUL,
+    0xa831c66d2db43210UL,0xb00327c898fb213fUL,0xbf597fc7beef0ee4UL,0xc6e00bf33da88fc2UL,0xd5a79147930aa725UL,
+    0x06ca6351e003826fUL,0x142929670a0e6e70UL,0x27b70a8546d22ffcUL,0x2e1b21385c26c926UL,0x4d2c6dfc5ac42aedUL,
+    0x53380d139d95b3dfUL,0x650a73548baf63deUL,0x766a0abb3c77b2a8UL,0x81c2c92e47edaee6UL,0x92722c851482353bUL,
+    0xa2bfe8a14cf10364UL,0xa81a664bbc423001UL,0xc24b8b70d0f89791UL,0xc76c51a30654be30UL,0xd192e819d6ef5218UL,
+    0xd69906245565a910UL,0xf40e35855771202aUL,0x106aa07032bbd1b8UL,0x19a4c116b8d2d0c8UL,0x1e376c085141ab53UL,
+    0x2748774cdf8eeb99UL,0x34b0bcb5e19b48a8UL,0x391c0cb3c5c95a63UL,0x4ed8aa4ae3418acbUL,0x5b9cca4f7763e373UL,
+    0x682e6ff3d6b2b8a3UL,0x748f82ee5defb2fcUL,0x78a5636f43172f60UL,0x84c87814a1f0ab72UL,0x8cc702081a6439ecUL,
+    0x90befffa23631e28UL,0xa4506cebde82bde9UL,0xbef9a3f7b2c67915UL,0xc67178f2e372532bUL,0xca273eceea26619cUL,
+    0xd186b8c721c0c207UL,0xeada7dd6cde0eb1eUL,0xf57d4f7fee6ed178UL,0x06f067aa72176fbaUL,0x0a637dc5a2c898a6UL,
+    0x113f9804bef90daeUL,0x1b710b35131c471bUL,0x28db77f523047d84UL,0x32caab7b40c72493UL,0x3c9ebe0a15c9bebcUL,
+    0x431d67c49c100d4cUL,0x4cc5d4becb3e42b6UL,0x597f299cfc657e2aUL,0x5fcb6fab3ad6faecUL,0x6c44198c4a475817UL};
+
+#define ROTR64(x,n) (((x) >> (n)) | ((x) << (64 - (n))))
+
+/* One SHA-512 compression of the 16 big-endian words win into st, with the
+   message schedule kept in a 16-word ring. */
+void sha512_block(ulong* st, const ulong* win){
+    ulong w[16];
+    for(int i=0;i<16;i++) w[i] = win[i];
+    ulong a=st[0],b=st[1],c=st[2],d=st[3],e=st[4],f=st[5],g=st[6],h=st[7];
+    for(int i=0;i<80;i++){
+        ulong wi;
+        if(i < 16){
+            wi = w[i];
+        } else {
+            ulong x = w[(i+1) & 15], y = w[(i+14) & 15];
+            ulong s0 = ROTR64(x,1) ^ ROTR64(x,8) ^ (x >> 7);
+            ulong s1 = ROTR64(y,19) ^ ROTR64(y,61) ^ (y >> 6);
+            wi = w[i & 15] + s0 + w[(i+9) & 15] + s1;
+            w[i & 15] = wi;
+        }
+        ulong t1 = h + (ROTR64(e,14) ^ ROTR64(e,18) ^ ROTR64(e,41)) + ((e & f) ^ (~e & g)) + K512[i] + wi;
+        ulong t2 = (ROTR64(a,28) ^ ROTR64(a,34) ^ ROTR64(a,39)) + ((a & b) ^ (a & c) ^ (b & c));
+        h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
+    }
+    st[0]+=a; st[1]+=b; st[2]+=c; st[3]+=d; st[4]+=e; st[5]+=f; st[6]+=g; st[7]+=h;
+}
+
+/* Byte-at-a-time SHA-512 for the per-item setup only. Inputs here are far
+   under 2^64 bits, so the high half of the 128-bit length is always zero. */
+typedef struct { ulong h[8]; ulong w[16]; uint n; ulong total; } sha5_ctx;
+
+void sha5_init(sha5_ctx* c){
+    c->h[0]=0x6a09e667f3bcc908UL; c->h[1]=0xbb67ae8584caa73bUL; c->h[2]=0x3c6ef372fe94f82bUL; c->h[3]=0xa54ff53a5f1d36f1UL;
+    c->h[4]=0x510e527fade682d1UL; c->h[5]=0x9b05688c2b3e6c1fUL; c->h[6]=0x1f83d9abfb41bd6bUL; c->h[7]=0x5be0cd19137e2179UL;
+    c->n = 0; c->total = 0;
+}
+
+void sha5_resume(sha5_ctx* c, const ulong* st, ulong done){
+    for(int i=0;i<8;i++) c->h[i] = st[i];
+    c->n = 0; c->total = done;
+}
+
+void sha5_byte(sha5_ctx* c, uchar b){
+    uint i = c->n;
+    if((i & 7) == 0) c->w[i >> 3] = 0;
+    c->w[i >> 3] |= ((ulong)b) << (56 - 8 * (i & 7));
+    c->n = i + 1;
+    c->total++;
+    if(c->n == 128){ sha512_block(c->h, c->w); c->n = 0; }
+}
+
+void sha5_final(sha5_ctx* c, ulong* out){
+    ulong bits = c->total * 8;
+    sha5_byte(c, 0x80);
+    while(c->n != 112) sha5_byte(c, 0);
+    for(int i=0;i<8;i++) sha5_byte(c, 0);
+    for(int i=7;i>=0;i--) sha5_byte(c, (uchar)(bits >> (8 * i)));
+    for(int i=0;i<8;i++) out[i] = c->h[i];
+}
+
+__kernel void pbkdf2_sha512_init(__global const uchar* pw, __global const uint* pw_off, __global const uint* pw_len,
+                                 __global const uchar* salt, __global const uint* salt_off, __global const uint* salt_len,
+                                 __global ulong* state, const uint n){
+    uint gid = get_global_id(0);
+    if(gid >= n) return;
+    uint po = pw_off[gid], pl = pw_len[gid];
+    uchar key[128];
+    for(int i=0;i<128;i++) key[i] = 0;
+    sha5_ctx c;
+    if(pl > 128){
+        ulong d[8];
+        sha5_init(&c);
+        for(uint i=0;i<pl;i++) sha5_byte(&c, pw[po + i]);
+        sha5_final(&c, d);
+        for(int i=0;i<64;i++) key[i] = (uchar)(d[i >> 3] >> (56 - 8 * (i & 7)));
+    } else {
+        for(uint i=0;i<pl;i++) key[i] = pw[po + i];
+    }
+    ulong ist[8], ost[8];
+    sha5_init(&c);
+    for(int i=0;i<128;i++) sha5_byte(&c, key[i] ^ 0x36);
+    for(int i=0;i<8;i++) ist[i] = c.h[i];
+    sha5_init(&c);
+    for(int i=0;i<128;i++) sha5_byte(&c, key[i] ^ 0x5c);
+    for(int i=0;i<8;i++) ost[i] = c.h[i];
+
+    ulong inner[8], u[8];
+    sha5_resume(&c, ist, 128);
+    uint so = salt_off[gid], sl = salt_len[gid];
+    for(uint i=0;i<sl;i++) sha5_byte(&c, salt[so + i]);
+    sha5_byte(&c, 0); sha5_byte(&c, 0); sha5_byte(&c, 0); sha5_byte(&c, 1);
+    sha5_final(&c, inner);
+    sha5_resume(&c, ost, 128);
+    for(int i=0;i<64;i++) sha5_byte(&c, (uchar)(inner[i >> 3] >> (56 - 8 * (i & 7))));
+    sha5_final(&c, u);
+
+    __global ulong* s = state + (ulong)gid * 32;
+    for(int i=0;i<8;i++){ s[i] = ist[i]; s[8+i] = ost[i]; s[16+i] = u[i]; s[24+i] = u[i]; }
+}
+
+/* Each further round is HMAC over the 64-byte previous U: with the pads
+   already hashed, one block for the inner hash and one for the outer
+   (128 + 64 bytes = 1536 bits each). */
+__kernel void pbkdf2_sha512_rounds(__global ulong* state, const uint n, const uint rounds){
+    uint gid = get_global_id(0);
+    if(gid >= n) return;
+    __global ulong* s = state + (ulong)gid * 32;
+    ulong ist[8], ost[8], u[8], t[8], w[16], st[8];
+    for(int i=0;i<8;i++){ ist[i] = s[i]; ost[i] = s[8+i]; u[i] = s[16+i]; t[i] = s[24+i]; }
+    for(int i=9;i<15;i++) w[i] = 0;
+    w[8] = 0x8000000000000000UL;
+    w[15] = 1536;
+    for(uint r=0;r<rounds;r++){
+        for(int i=0;i<8;i++){ w[i] = u[i]; st[i] = ist[i]; }
+        sha512_block(st, w);
+        for(int i=0;i<8;i++){ w[i] = st[i]; st[i] = ost[i]; }
+        sha512_block(st, w);
+        for(int i=0;i<8;i++){ u[i] = st[i]; t[i] ^= st[i]; }
+    }
+    for(int i=0;i<8;i++){ s[16+i] = u[i]; s[24+i] = t[i]; }
+}
+'''
+
 GPU_KDF_LAUNCH_SECS = 0.25
 
+# (init kernel, rounds kernel, bytes per state word) for each PBKDF2 hash
+# the GPU runs. The state is 32 words per item in both.
+_GPU_KDF_KERNELS = {'sha256': ('pbkdf2_sha256_init', 'pbkdf2_sha256_rounds', 4), 'sha512': ('pbkdf2_sha512_init', 'pbkdf2_sha512_rounds', 8)}
+
 class GpuPBKDF2(object):
-    """Batch PBKDF2-HMAC-SHA256 on an OpenCL device, for the GCM files."""
+    """Batch PBKDF2-HMAC-SHA256 and -SHA512 on an OpenCL device, for the
+    GCM files."""
 
     def __init__(self):
         self.cl = OpenCL()
@@ -3605,28 +4004,49 @@ class GpuPBKDF2(object):
             raise RuntimeError('no OpenCL GPU device found (NVIDIA or AMD drivers and an ICD must be installed)')
         self.device = devices[0]
         self.name = self.device.name
-        self.s = CLSession(self.cl, self.device, _GPU_PBKDF2_KERNEL)
+        self.s = CLSession(self.cl, self.device, _GPU_PBKDF2_KERNEL + _GPU_PBKDF2_SHA512_KERNEL)
         units = max(1, int(self.device.compute_units))
         if self.device.type & _CL_DEVICE_TYPE_GPU:
             self.batch = units * 256
         else:
             self.batch = units * 4
+        # Rounds per launch, tuned per hash so one launch takes about
+        # GPU_KDF_LAUNCH_SECS (a desktop GPU resets a kernel that runs long).
         self._rounds = 256
+        self._rounds_by_hash = {}
 
-    def derive(self, passwords, salts, iters=GCM_KDF_ITERS):
-        """32-byte PBKDF2-HMAC-SHA256 of each password (bytes) with the salt
+    def derive(self, passwords, salts, iters=GCM_KDF_ITERS, hash=GCM_KDF_HASH):
+        """32-byte PBKDF2-HMAC-<hash> of each password (bytes) with the salt
         at the same index; salts may also be a single salt for them all."""
+        if hash not in _GPU_KDF_KERNELS:
+            raise ValueError('no GPU kernel for PBKDF2-%s' % hash)
         if isinstance(salts, (bytes, bytearray)):
             salts = [bytes(salts)] * len(passwords)
         if len(salts) != len(passwords):
             raise ValueError('one salt per password')
         out = []
         for i in range(0, len(passwords), self.batch):
-            out.extend(self._derive_batch(passwords[i:i + self.batch], salts[i:i + self.batch], iters))
+            out.extend(self._derive_batch(passwords[i:i + self.batch], salts[i:i + self.batch], iters, hash))
         return out
 
-    def derive_keys(self, key_strings, salts, iters=GCM_KDF_ITERS):
-        return self.derive([_gcm_password(k) for k in key_strings], salts, iters)
+    def derive_keys(self, key_strings, salts):
+        """Derived keys for GCM key strings. salts is one GcmKdf (or bare
+        salt, the first GCM format) for them all, or one per key string; a
+        mixed list is split by hash and round count, one run per group."""
+        if isinstance(salts, (bytes, bytearray, GcmKdf)):
+            salts = [salts] * len(key_strings)
+        if len(salts) != len(key_strings):
+            raise ValueError('one salt per key string')
+        kdfs = [gcm_kdf_params(s) for s in salts]
+        groups = collections.OrderedDict()
+        for i, kdf in enumerate(kdfs):
+            groups.setdefault((kdf.hash, kdf.iters), []).append(i)
+        out = [None] * len(key_strings)
+        for (hash, iters), idx in groups.items():
+            got = self.derive([_gcm_password(key_strings[i]) for i in idx], [kdfs[i].salt for i in idx], iters, hash)
+            for i, dk in zip(idx, got):
+                out[i] = dk
+        return out
 
     @staticmethod
     def _packed(items):
@@ -3637,40 +4057,52 @@ class GpuPBKDF2(object):
             pos += len(b)
         return (b''.join((bytes(b) for b in items)), _u32(off), _u32(ln))
 
-    def _derive_batch(self, passwords, salts, iters):
+    def _derive_batch(self, passwords, salts, iters, hash=GCM_KDF_HASH):
         n = len(passwords)
         if n == 0:
             return []
         if iters < 1:
             raise ValueError('iters must be at least 1')
+        init_k, rounds_k, word = _GPU_KDF_KERNELS[hash]
+        # sha256 keeps using self._rounds, which the tests and self-test set.
+        per = self._rounds if hash == 'sha256' else self._rounds_by_hash.get(hash, 256)
         s = self.s
         bufs = [s.buffer(a) for a in self._packed(passwords) + self._packed(salts)]
-        state = s.buffer(size=n * 32 * 4)
+        state = s.buffer(size=n * 32 * word)
         try:
-            s.run('pbkdf2_sha256_init', n, *bufs + [state, _cl_u32(n)])
+            s.run(init_k, n, *bufs + [state, _cl_u32(n)])
             left = iters - 1
             while left > 0:
-                rounds = min(left, self._rounds)
+                rounds = min(left, per)
                 t0 = time.time()
-                s.run('pbkdf2_sha256_rounds', n, state, _cl_u32(n), _cl_u32(rounds))
+                s.run(rounds_k, n, state, _cl_u32(n), _cl_u32(rounds))
                 took = time.time() - t0
                 left -= rounds
-                if rounds == self._rounds:
+                if rounds == per:
                     scale = GPU_KDF_LAUNCH_SECS / max(took, 1e-4)
-                    self._rounds = int(max(16, min(1 << 20, self._rounds * min(4.0, max(0.25, scale)))))
-            words = struct.unpack('<%dI' % (n * 32), s.read(state, n * 32 * 4))
+                    per = int(max(16, min(1 << 20, per * min(4.0, max(0.25, scale)))))
+            raw = s.read(state, n * 32 * word)
         finally:
             s.release(state, *bufs)
-        return [struct.pack('>8I', *words[i * 32 + 24:i * 32 + 32]) for i in range(n)]
+            if hash == 'sha256':
+                self._rounds = per
+            else:
+                self._rounds_by_hash[hash] = per
+        if word == 4:
+            words = struct.unpack('<%dI' % (n * 32), raw)
+            return [struct.pack('>8I', *words[i * 32 + 24:i * 32 + 32]) for i in range(n)]
+        words = struct.unpack('<%dQ' % (n * 32), raw)
+        return [struct.pack('>4Q', *words[i * 32 + 24:i * 32 + 28]) for i in range(n)]
 
     def selftest(self):
-        """Every byte of the derived keys must equal hashlib.pbkdf2_hmac, over
-        passwords either side of the 64-byte HMAC block (so the pre-hash is
-        covered), non-ASCII key strings, random salts, round counts that
-        split across launches unevenly, and the full GCM round count."""
-        lens = [0, 1, 3, 31, 32, 33, 55, 56, 57, 63, 64, 65, 100, 127, 128, 129, 200, 1000]
+        """Every byte of the derived keys must equal hashlib.pbkdf2_hmac, for
+        both hashes, over passwords either side of the HMAC block (64 bytes
+        for SHA-256, 128 for SHA-512, so the pre-hash is covered), non-ASCII
+        key strings, random salts, round counts that split across launches
+        unevenly, and the full round count of each GCM format."""
+        lens = [0, 1, 3, 31, 32, 33, 55, 56, 57, 63, 64, 65, 100, 111, 112, 113, 127, 128, 129, 200, 1000]
         pws = [os.urandom(n) for n in lens]
-        pws += [_gcm_password(k) for k in ('Dev7', 'çğıöşü-ÇĞİÖŞÜ', 'дев7 €' * 9)]
+        pws += [_gcm_password(k) for k in ('Dev7', 'çğıöşü-ÇĞİÖŞÜ', 'дев7 €' * 9, 'дев7 €' * 19)]
         salts = [os.urandom(GCM_SALT_LEN) for _ in pws]
         saved = self._rounds
         for iters, step in ((1, 256), (2, 256), (1000, 7), (5003, 256)):
@@ -3680,11 +4112,23 @@ class GpuPBKDF2(object):
                 if d != hashlib.pbkdf2_hmac('sha256', p, s, iters, 32):
                     return False
         self._rounds = saved
+        saved = dict(self._rounds_by_hash)
+        for iters, step in ((1, 256), (2, 256), (1000, 7), (5003, 256)):
+            self._rounds_by_hash['sha512'] = step
+            got = self.derive(pws, salts, iters, hash='sha512')
+            for p, s, d in zip(pws, salts, got):
+                if d != hashlib.pbkdf2_hmac('sha512', p, s, iters, 32):
+                    return False
+        self._rounds_by_hash = saved
         full = [pws[1], pws[-1]]
         salt = os.urandom(GCM_SALT_LEN)
         got = self.derive(full, salt, GCM_KDF_ITERS)
         for p, d in zip(full, got):
             if d != hashlib.pbkdf2_hmac('sha256', p, salt, GCM_KDF_ITERS, 32):
+                return False
+        got = self.derive(full, salt, V2_KDF_ITERS, hash='sha512')
+        for p, d in zip(full, got):
+            if d != hashlib.pbkdf2_hmac('sha512', p, salt, V2_KDF_ITERS, 32):
                 return False
         return True
 
@@ -3845,6 +4289,9 @@ def run_once(argv):
     g_key.add_argument('--max-candidates', type=int, help='give up after this many guesses')
     g_key.add_argument('--dumb-brute', dest='dumb_brute', action='store_true', help='classic incremental brute force: every string from 1 character up to the longest recovered key, over the Turkish+English alphabet these operators type. Follows the structure of the known keys, not a dictionary. Exhaustive, so only the short lengths finish; it pauses and asks before a length that would take too long. Runs after --brute')
     g_key.add_argument('--charset', choices=('observed', 'turkish', 'full'), default='turkish', help="alphabet for --dumb-brute: 'observed' only the characters in the recovered keys, 'turkish' (default) adds Turkish and English lowercase and digits, 'full' adds uppercase too. Wider is more coverage but a much bigger search")
+    g_key.add_argument('--gcm-brute', dest='gcm_brute', action='store_true', help='also brute force the AES-GCM files (both the older GCM format and MICRO_V2): every string from --min-len to --max-len characters over --charset, after the other methods. Every guess costs a full PBKDF2 key stretch (750,000 rounds of SHA-512 for MICRO_V2), so even with --gpu this is slow past 4 characters; the time each length will take is printed before it starts. Add --checkpoint FILE so a long run can resume')
+    g_key.add_argument('--min-len', dest='min_len', type=int, default=1, metavar='N', help='shortest key length for --gcm-brute (default 1)')
+    g_key.add_argument('--max-len', dest='max_len', type=int, default=GCM_BRUTE_MAX_LEN, metavar='N', help='longest key length for --gcm-brute (default %d)' % GCM_BRUTE_MAX_LEN)
     g_key.add_argument('--scavenge', action='append', default=[], metavar='FILE', help='pull candidate keys out of an UNENCRYPTED dump (a memory image, pagefile, hibernation file, strings listing or implant log) and try them first. The key is a typed string and often survives there in the clear. Repeatable. Never point this at an encrypted file')
     g_key.add_argument('--checkpoint', metavar='FILE', help='save sweep progress to FILE and resume from it if it already exists, so an interrupted or --max-candidates stopped run continues instead of starting over')
     g_key.add_argument('--seen-cap', dest='seen_cap', type=int, metavar='N', help="cap each generator's duplicate-suppression set at N entries (default %d). Lower it on a low-memory machine" % SEEN_CAP)
@@ -4031,6 +4478,14 @@ def run_once(argv):
         dumb_alpha = model.dumb_alphabet(args.charset)
         dumb_alpha_n = len(dumb_alpha)
         plan = build_plan(brute=args.brute, deep=args.deep, dumb=args.dumb_brute, extra=args.key, wordlist=wordlist, scavenged=args.scavenge, dumb_charset=args.charset)
+        if args.gcm_brute and not 1 <= args.min_len <= args.max_len:
+            print('--min-len and --max-len must be 1 or more, with --min-len no larger than --max-len.')
+            return 2
+        # The GCM files get the same plan plus, with --gcm-brute, the
+        # incremental brute over --charset. The ECB sweep never sees these.
+        gcm_brute = gcm_brute_tiers(dumb_alpha, args.min_len, args.max_len) if args.gcm_brute else []
+        gcm_plan = plan + gcm_brute
+        gcm_ckpt = args.checkpoint + '.gcm' if args.checkpoint else None
         workers = args.workers if args.workers and args.workers > 0 else os.cpu_count() or 1
         gpu = init_gpu(quiet=args.quiet) if args.gpu else None
         if gpu is not None and args.dumb_brute:
@@ -4084,6 +4539,8 @@ def run_once(argv):
             STATUS.say('Methods I will try, in order:')
             for i, label in enumerate(summarize_methods([n for n, _ in plan]), 1):
                 STATUS.say('  %d. %s' % (i, label))
+            if gcm_brute:
+                STATUS.say('  and for the AES-GCM files, every possible key of %d to %d characters (%s alphabet, %d characters)' % (args.min_len, args.max_len, args.charset, dumb_alpha_n))
             STATUS.say('Using %s.' % ('the GPU (%s)' % gpu.name if gpu is not None else '%d core(s)' % workers))
             routes = []
             if args.scavenge:
@@ -4118,7 +4575,7 @@ def run_once(argv):
         # Full-auto turns --brute on by itself. There, once a key has opened
         # files, the slow variant tier is not run for the stragglers, so a
         # double-click run gets to writing in minutes rather than an hour.
-        gcm_later = None if explicit_brute else [(n, f) for n, f in plan if n != 'recovered key variants']
+        gcm_later = None if explicit_brute else [(n, f) for n, f in gcm_plan if n != 'recovered key variants']
         interrupted = False
 
         def covered_now():
@@ -4129,24 +4586,37 @@ def run_once(argv):
         # A GCM file is salt+iv+data+tag, so its length is only a multiple of
         # 16 one time in sixteen; anything else cannot be the original ECB
         # format. Block-aligned files can be either, and are settled below.
-        gcm_only = [f for f in files if gcm_shaped(sizes[f]) and (not ecb_shaped(sizes[f]))]
-        ecb_cand = [f for f in files if ecb_shaped(sizes[f])]
+        # A MICRO_V2 file says what it is, so it is GCM at any length.
+        gcm_only = [f for f in files if gcm_shaped(sizes[f]) and (not ecb_shaped(sizes[f]) or is_micro_v2(f))]
+        ecb_cand = [f for f in files if ecb_shaped(sizes[f]) and not is_micro_v2(f)]
+        n_v2 = sum(1 for f in gcm_only if is_micro_v2(f))
         STATUS.start_search()
         STATUS.arm_pause(interactive)
         try:
             if gcm_only:
                 if not args.quiet:
                     STATUS.say('%s file(s) come from a newer, slower version of the attack. Each key' % fmt_count(len(gcm_only)))
-                    STATUS.say('test takes about a second on these, so only the quick methods are used on them.')
-                    STATUS.tech('%d file(s) are in the newer AES-256-GCM format (per-file salt and IV,' % len(gcm_only))
-                    STATUS.tech('PBKDF2-SHA256 with 600,000 rounds). Every guess costs a full key')
-                    STATUS.tech('stretch on these, so they get the supplied, recovered and variant keys;')
-                    STATUS.tech('the fitted model and structural brute are left to the older files.')
+                    if gcm_brute:
+                        STATUS.say('test takes about a second on these, so the brute force on them is slow.')
+                    else:
+                        STATUS.say('test takes about a second on these, so only the quick methods are used on them.')
+                    STATUS.tech('%d file(s) are in the newer AES-256-GCM format (per-file salt and IV),' % len(gcm_only))
+                    if len(gcm_only) - n_v2:
+                        STATUS.tech('  %d with PBKDF2-SHA256 at 600,000 rounds' % (len(gcm_only) - n_v2))
+                    if n_v2:
+                        STATUS.tech('  %d tagged MICRO_V2: PBKDF2-SHA512 at 750,000 rounds over a masked salt' % n_v2)
+                    STATUS.tech('Every guess costs a full key stretch on these, so they get the supplied,')
+                    if gcm_brute:
+                        STATUS.tech('recovered and variant keys, then the --gcm-brute lengths; the fitted')
+                        STATUS.tech('model and structural brute are left to the older files.')
+                    else:
+                        STATUS.tech('recovered and variant keys; the fitted model and structural brute are')
+                        STATUS.tech('left to the older files (add --gcm-brute to brute force these too).')
                     if gcm_gpu is not None:
                         STATUS.tech('The key stretch runs on the GPU (%s); the CPU checks every' % gcm_gpu.name)
                         STATUS.tech('derived key against the full GCM tag.')
                     STATUS.say()
-                gmap, gtried, _ = find_all_gcm_keys(gcm_only, plan, workers=workers, limit=args.max_candidates, quiet=args.quiet, max_passes=passes, on_part=lambda part: merge(part, 'gcm'), probed=probed, later_plan=gcm_later, gpu=gcm_gpu)
+                gmap, gtried, _ = find_all_gcm_keys(gcm_only, gcm_plan, workers=workers, limit=args.max_candidates, quiet=args.quiet, max_passes=passes, on_part=lambda part: merge(part, 'gcm'), probed=probed, later_plan=gcm_later, gpu=gcm_gpu, checkpoint=gcm_ckpt)
                 tried += gtried
                 merge(gmap, 'gcm')
                 aligned = [f for f in ecb_cand if gcm_shaped(sizes[f])]
@@ -4162,7 +4632,7 @@ def run_once(argv):
                     STATUS.tech('Original AES-ECB format, %d candidate file(s):' % len(ecb_cand))
             ecb_keys = []
             quick_plan = [(n, f) for n, f in plan if n in QUICK_TIERS]
-            late_gcm_plan = plan
+            late_gcm_plan = gcm_plan
             if ecb_cand and len(quick_plan) < len(plan) and (budget_left() is None or budget_left() > 0):
                 # Before any open-ended search, the quick tiers in both
                 # formats. One GCM file in sixteen is block-aligned, and
@@ -4184,7 +4654,7 @@ def run_once(argv):
                 ecb_cand = [f for f in ecb_cand if f not in done]
                 # Every block-aligned file left has had the quick tiers as
                 # GCM already, so only the rest of the plan remains for them.
-                late_gcm_plan = [(n, f) for n, f in plan if n not in QUICK_TIERS]
+                late_gcm_plan = [(n, f) for n, f in gcm_plan if n not in QUICK_TIERS]
             if ecb_cand and (budget_left() is None or budget_left() > 0):
                 emap, etried, eun = find_all_keys(ecb_cand, plan, workers=workers, limit=budget_left(), quiet=args.quiet, max_passes=passes, checkpoint=args.checkpoint, on_tier_start=gate, gpu=gpu, license_key=license_key, on_part=lambda part: merge(part, 'ecb'))
                 tried += etried
@@ -4206,7 +4676,7 @@ def run_once(argv):
                 if not args.quiet:
                     STATUS.tech()
                     STATUS.tech('%d block-aligned file(s) did not open as AES-ECB; checking them as AES-GCM:' % len(leftover))
-                gmap, gtried, _ = find_all_gcm_keys(leftover, late_gcm_plan, workers=workers, limit=budget_left(), quiet=args.quiet, max_passes=passes, on_part=lambda part: merge(part, 'gcm'), probed=probed, later_plan=gcm_later, gpu=gcm_gpu)
+                gmap, gtried, _ = find_all_gcm_keys(leftover, late_gcm_plan, workers=workers, limit=budget_left(), quiet=args.quiet, max_passes=passes, on_part=lambda part: merge(part, 'gcm'), probed=probed, later_plan=gcm_later, gpu=gcm_gpu, checkpoint=gcm_ckpt)
                 tried += gtried
                 merge(gmap, 'gcm')
         except SearchAbort:
@@ -4248,7 +4718,7 @@ def run_once(argv):
             STATUS.live_done()
             STATUS.say()
             STATUS.say('No key opened any file (%s keys tried).' % fmt_count(tried))
-            n_gcm = sum((1 for f in files if gcm_shaped(sizes[f]) and (not ecb_shaped(sizes[f]))))
+            n_gcm = sum((1 for f in files if gcm_shaped(sizes[f]) and (not ecb_shaped(sizes[f]) or is_micro_v2(f))))
             if probed and len(probed) < n_gcm:
                 STATUS.tech('The AES-GCM guesses were checked against %d of the %d AES-GCM' % (len(probed), n_gcm))
                 STATUS.tech('file(s), picked from different folders and favouring files over 10 MB.')
@@ -4256,8 +4726,8 @@ def run_once(argv):
                 STATUS.tech('copy a few of them to a folder and run with --in on that folder.')
             STATUS.tech('The key is a string the operator typed. It is not derived from anything in')
             STATUS.tech('the file and cannot be read out of the ciphertext. AES-256 is not being attacked.')
-            any_ecb = any((ecb_shaped(sizes[f]) for f in files))
-            return report(2, locked=list(unmatched), stopped_early=stopped_early, next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb))
+            any_ecb = any((ecb_shaped(sizes[f]) and not is_micro_v2(f) for f in files))
+            return report(2, locked=list(unmatched), stopped_early=stopped_early, next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb, args.gcm_brute))
         STATUS.live_done()
         STATUS.say()
         for k, hits in mapping.items():
@@ -4273,9 +4743,9 @@ def run_once(argv):
         covered = set()
         for hits in mapping.values():
             covered.update(hits)
-        any_ecb = any((ecb_shaped(sizes.get(f)) for f in files))
+        any_ecb = any((ecb_shaped(sizes.get(f)) and not is_micro_v2(f) for f in files))
         return report(0, keys=list(mapping), covered=len(covered), locked=[f for f in files if f not in covered], stopped_early=stopped_early,
-                      next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb))
+                      next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb, args.gcm_brute))
     STATUS.stage(4, 'Recovering your files', 'Unlocking each file with the key found and checking the result. Your encrypted\nfiles are not changed; recovered files are saved to a new folder.')
     os.makedirs(long_path(args.dst), exist_ok=True)
     recovered = unverified = failed = 0
@@ -4410,10 +4880,10 @@ def run_once(argv):
         if any((s == 'gcm' for s in file_scheme.values())):
             STATUS.tech('For the newer AES-GCM files, verified means the 128-bit authentication tag')
             STATUS.tech('matched, which proves the key and every byte.')
-    any_ecb = any((ecb_shaped(sizes.get(f)) for f in files))
+    any_ecb = any((ecb_shaped(sizes.get(f)) and not is_micro_v2(f) for f in files))
     code = 0 if recovered or unverified else 3
     return report(code, recovered=recovered, unverified=unverified, locked=leftover, failed=failed_items, keys=list(mapping),
-                  stopped_early=stopped_early, next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb) if leftover else None)
+                  stopped_early=stopped_early, next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb, args.gcm_brute) if leftover else None)
 
 # ---------------------------------------------------------------------------
 # Interactive setup. Run with no arguments on a terminal, the tool asks what
