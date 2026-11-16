@@ -21,9 +21,23 @@ All notable changes to unmicro, the Dev7 / Micro (`.cryptedmicro`) decryptor.
   length, and for everything up to `--max-len`, is printed. Each guess is a
   full key stretch, so this is for short keys: on an RTX 3060, 4 characters
   take hours, 5 take weeks, 7 take centuries (see the README).
-- **GPU PBKDF2-HMAC-SHA512** for MICRO_V2, about 450 keys a second at the
+- **GPU PBKDF2-HMAC-SHA512** for MICRO_V2, about 720 keys a second at the
   full 750,000 rounds on an RTX 3060. The GPU self-test now checks both hashes
   against hashlib, including the full round count of each format.
+
+### Faster
+- **GPU key stretch about 1.6x (SHA-512) and 1.8x (SHA-256).** The hash
+  loops are fully unrolled so the message schedule stays in registers, with
+  native 64/32-bit rotates and bitselect, and four times the batch. The older
+  GCM format goes from about 1,350 to 2,400 keys a second on an RTX 3060.
+- **The GPU no longer waits for the tag checks.** Each batch is split in four
+  and the GPU stretches the next part while the CPU checks the last: 626 to
+  691 keys a second end to end on MICRO_V2.
+- **No more slow batches at odd sizes.** A batch whose size had no good
+  divisor (the last one of a tier, or one cut by `--max-candidates`) let the
+  driver pick a tiny work group and ran several times slower; one took
+  3 minutes instead of 15 seconds. The key stretch launches are now rounded
+  up to a multiple of 256.
 - `--self-test` checks a published PBKDF2-HMAC-SHA512 vector.
 - The window's scan summary labels MICRO_V2 files.
 

@@ -2796,14 +2796,50 @@ def _gcm_verify_chunk(job):
             break
     return hits
 
+# A GPU chunk is split into this many parts, so the GPU stretches the next
+# part while the CPU checks the tags of the one before: the GPU never waits
+# on the tag checks. Chunks smaller than GCM_GPU_PIPE_MIN are one part.
+GCM_GPU_PIPE_PARTS = 4
+GCM_GPU_PIPE_MIN = 4096
+
+def _gpu_derive_ahead(gpu, parts, salt):
+    """Yields (part, derived keys) for each part in order, with the next
+    part already being derived on the GPU, in a thread, while the caller
+    works on this one. The OpenCL calls release the GIL, so the thread runs
+    alongside the tag checks. A GPU error is raised at the part it hit."""
+    import threading
+    results = [None] * len(parts)
+
+    def run(i):
+        try:
+            results[i] = (True, gpu.derive_keys(parts[i], [salt] * len(parts[i])))
+        except BaseException as e:
+            results[i] = (False, e)
+    t = threading.Thread(target=run, args=(0,), daemon=True)
+    t.start()
+    try:
+        for i in range(len(parts)):
+            t.join()
+            ok, val = results[i]
+            if not ok:
+                raise val
+            if i + 1 < len(parts):
+                t = threading.Thread(target=run, args=(i + 1,), daemon=True)
+                t.start()
+            yield (parts[i], val)
+    finally:
+        # A caller that stops early waits for the launch under way, which
+        # cannot be cancelled, so nothing touches the GPU after this returns.
+        t.join()
+
 def _gcm_gpu_chunk(gpu, chunk, probe_paths, pool, workers, should_stop=None):
     """sweep_gcm's chunk with the PBKDF2 on the GPU. Same result as
     _gcm_worker_chunk: a guess that opens a probe is not tried on the next.
     Every derived key is still checked against the full tag on the CPU,
-    across the pool, in waves. Returns (hits, carry): when should_stop()
-    turns true between waves, the checks end there and carry holds every
-    guess of the chunk that has not opened a probe, to be tried again in
-    full, so a pause loses nothing."""
+    across the pool, in waves, while the GPU derives the next part. Returns
+    (hits, carry): when should_stop() turns true between waves, the checks
+    end there and carry holds every guess of the chunk that has not opened a
+    probe, to be tried again in full, so a pause loses nothing."""
     hits = []
     left = list(chunk)
     wave = max(1, workers) * GCM_GPU_VERIFY_WAVE
@@ -2814,20 +2850,27 @@ def _gcm_gpu_chunk(gpu, chunk, probe_paths, pool, workers, should_stop=None):
             salt = gcm_header(path)[1]
         except (OSError, ValueError):
             continue
-        pairs = list(zip(left, gpu.derive_keys(left, [salt] * len(left))))
+        n = GCM_GPU_PIPE_PARTS if len(left) >= GCM_GPU_PIPE_MIN else 1
+        step = (len(left) + n - 1) // n
         opened = set()
-        for w in range(0, len(pairs), wave):
-            if should_stop is not None and should_stop():
-                opened.update((h[0] for h in hits))
-                return (hits, [c for c in chunk if c not in opened])
-            batch = pairs[w:w + wave]
-            if pool:
-                parts = pool.map(_gcm_verify_chunk, [(path, salt, batch[i::workers]) for i in range(workers)])
-            else:
-                parts = [_gcm_verify_chunk((path, salt, batch))]
-            for part in parts:
-                hits.extend(part)
-                opened.update((h[0] for h in part))
+        ahead = _gpu_derive_ahead(gpu, [left[i:i + step] for i in range(0, len(left), step)], salt)
+        try:
+            for part, dks in ahead:
+                pairs = list(zip(part, dks))
+                for w in range(0, len(pairs), wave):
+                    if should_stop is not None and should_stop():
+                        opened.update((h[0] for h in hits))
+                        return (hits, [c for c in chunk if c not in opened])
+                    batch = pairs[w:w + wave]
+                    if pool:
+                        parts = pool.map(_gcm_verify_chunk, [(path, salt, batch[i::workers]) for i in range(workers)])
+                    else:
+                        parts = [_gcm_verify_chunk((path, salt, batch))]
+                    for got in parts:
+                        hits.extend(got)
+                        opened.update((h[0] for h in got))
+        finally:
+            ahead.close()
         left = [c for c in left if c not in opened]
     return (hits, [])
 
@@ -3467,9 +3510,13 @@ class CLSession(object):
                 self.lib.clReleaseMemObject(b.handle)
                 b.handle = None
 
-    def run(self, name, n, *args):
+    def run(self, name, n, *args, **kw):
         """Launch kernel name over n work items and wait for it. args are
-        _CLBuffer objects or ctypes scalars (c_uint32, c_uint64)."""
+        _CLBuffer objects or ctypes scalars (c_uint32, c_uint64). round_to,
+        for kernels that skip work items past n, rounds the launch up to a
+        multiple of it: given an awkward n (6,658 = 2 x 3329) the driver can
+        only pick a tiny work group, and the launch runs several times
+        slower."""
         ct = self.ct
         if n <= 0:
             return
@@ -3485,7 +3532,8 @@ class CLSession(object):
                 self.cl.check(self.lib.clSetKernelArg(k, i, ct.sizeof(h), ct.byref(h)), 'clSetKernelArg')
             else:
                 self.cl.check(self.lib.clSetKernelArg(k, i, ct.sizeof(a), ct.byref(a)), 'clSetKernelArg')
-        gsize = (ct.c_size_t * 1)(int(n))
+        step = int(kw.get('round_to', 1))
+        gsize = (ct.c_size_t * 1)((int(n) + step - 1) // step * step)
         self.cl.check(self.lib.clEnqueueNDRangeKernel(self.queue, k, 1, None, gsize, None, 0, None, None), 'clEnqueueNDRangeKernel %s' % name)
         self.cl.check(self.lib.clFinish(self.queue), 'clFinish')
 
@@ -3719,21 +3767,24 @@ __constant uint K256[64] = {
     0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
     0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
 
-#define ROTR(x,n) (((x) >> (n)) | ((x) << (32 - (n))))
+#define ROTR(x,n) rotate((uint)(x), (uint)(32 - (n)))
 
 /* One SHA-256 compression of the 16 big-endian words w into st. */
 void sha256_block(uint* st, const uint* win){
     uint w[64];
+    #pragma unroll
     for(int i=0;i<16;i++) w[i] = win[i];
+    #pragma unroll
     for(int i=16;i<64;i++){
         uint s0 = ROTR(w[i-15],7) ^ ROTR(w[i-15],18) ^ (w[i-15] >> 3);
         uint s1 = ROTR(w[i-2],17) ^ ROTR(w[i-2],19) ^ (w[i-2] >> 10);
         w[i] = w[i-16] + s0 + w[i-7] + s1;
     }
     uint a=st[0],b=st[1],c=st[2],d=st[3],e=st[4],f=st[5],g=st[6],h=st[7];
+    #pragma unroll
     for(int i=0;i<64;i++){
-        uint t1 = h + (ROTR(e,6) ^ ROTR(e,11) ^ ROTR(e,25)) + ((e & f) ^ (~e & g)) + K256[i] + w[i];
-        uint t2 = (ROTR(a,2) ^ ROTR(a,13) ^ ROTR(a,22)) + ((a & b) ^ (a & c) ^ (b & c));
+        uint t1 = h + (ROTR(e,6) ^ ROTR(e,11) ^ ROTR(e,25)) + bitselect(g, f, e) + K256[i] + w[i];
+        uint t2 = (ROTR(a,2) ^ ROTR(a,13) ^ ROTR(a,22)) + bitselect(a, b, c ^ a);
         h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
     }
     st[0]+=a; st[1]+=b; st[2]+=c; st[3]+=d; st[4]+=e; st[5]+=f; st[6]+=g; st[7]+=h;
@@ -3865,14 +3916,18 @@ __constant ulong K512[80] = {
     0x113f9804bef90daeUL,0x1b710b35131c471bUL,0x28db77f523047d84UL,0x32caab7b40c72493UL,0x3c9ebe0a15c9bebcUL,
     0x431d67c49c100d4cUL,0x4cc5d4becb3e42b6UL,0x597f299cfc657e2aUL,0x5fcb6fab3ad6faecUL,0x6c44198c4a475817UL};
 
-#define ROTR64(x,n) (((x) >> (n)) | ((x) << (64 - (n))))
+#define ROTR64(x,n) rotate((ulong)(x), (ulong)(64 - (n)))
 
 /* One SHA-512 compression of the 16 big-endian words win into st, with the
-   message schedule kept in a 16-word ring. */
+   message schedule kept in a 16-word ring. Fully unrolled: every ring index
+   is then a constant, so the ring lives in registers instead of spilling to
+   memory, which is about half again the speed on an RTX 3060. */
 void sha512_block(ulong* st, const ulong* win){
     ulong w[16];
+    #pragma unroll
     for(int i=0;i<16;i++) w[i] = win[i];
     ulong a=st[0],b=st[1],c=st[2],d=st[3],e=st[4],f=st[5],g=st[6],h=st[7];
+    #pragma unroll
     for(int i=0;i<80;i++){
         ulong wi;
         if(i < 16){
@@ -3884,8 +3939,8 @@ void sha512_block(ulong* st, const ulong* win){
             wi = w[i & 15] + s0 + w[(i+9) & 15] + s1;
             w[i & 15] = wi;
         }
-        ulong t1 = h + (ROTR64(e,14) ^ ROTR64(e,18) ^ ROTR64(e,41)) + ((e & f) ^ (~e & g)) + K512[i] + wi;
-        ulong t2 = (ROTR64(a,28) ^ ROTR64(a,34) ^ ROTR64(a,39)) + ((a & b) ^ (a & c) ^ (b & c));
+        ulong t1 = h + (ROTR64(e,14) ^ ROTR64(e,18) ^ ROTR64(e,41)) + bitselect(g, f, e) + K512[i] + wi;
+        ulong t2 = (ROTR64(a,28) ^ ROTR64(a,34) ^ ROTR64(a,39)) + bitselect(a, b, c ^ a);
         h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
     }
     st[0]+=a; st[1]+=b; st[2]+=c; st[3]+=d; st[4]+=e; st[5]+=f; st[6]+=g; st[7]+=h;
@@ -3977,10 +4032,13 @@ __kernel void pbkdf2_sha512_rounds(__global ulong* state, const uint n, const ui
     w[8] = 0x8000000000000000UL;
     w[15] = 1536;
     for(uint r=0;r<rounds;r++){
+        #pragma unroll
         for(int i=0;i<8;i++){ w[i] = u[i]; st[i] = ist[i]; }
         sha512_block(st, w);
+        #pragma unroll
         for(int i=0;i<8;i++){ w[i] = st[i]; st[i] = ost[i]; }
         sha512_block(st, w);
+        #pragma unroll
         for(int i=0;i<8;i++){ u[i] = st[i]; t[i] ^= st[i]; }
     }
     for(int i=0;i<8;i++){ s[16+i] = u[i]; s[24+i] = t[i]; }
@@ -4007,7 +4065,7 @@ class GpuPBKDF2(object):
         self.s = CLSession(self.cl, self.device, _GPU_PBKDF2_KERNEL + _GPU_PBKDF2_SHA512_KERNEL)
         units = max(1, int(self.device.compute_units))
         if self.device.type & _CL_DEVICE_TYPE_GPU:
-            self.batch = units * 256
+            self.batch = units * 1024
         else:
             self.batch = units * 4
         # Rounds per launch, tuned per hash so one launch takes about
@@ -4070,12 +4128,12 @@ class GpuPBKDF2(object):
         bufs = [s.buffer(a) for a in self._packed(passwords) + self._packed(salts)]
         state = s.buffer(size=n * 32 * word)
         try:
-            s.run(init_k, n, *bufs + [state, _cl_u32(n)])
+            s.run(init_k, n, *bufs + [state, _cl_u32(n)], round_to=256)
             left = iters - 1
             while left > 0:
                 rounds = min(left, per)
                 t0 = time.time()
-                s.run(rounds_k, n, state, _cl_u32(n), _cl_u32(rounds))
+                s.run(rounds_k, n, state, _cl_u32(n), _cl_u32(rounds), round_to=256)
                 took = time.time() - t0
                 left -= rounds
                 if rounds == per:

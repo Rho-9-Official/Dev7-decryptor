@@ -615,12 +615,15 @@ keys. Measured on an RTX 3060 with `--gpu` (MICRO_V2, 2 MB probe):
 
 | Alphabet (`--charset`) | Size | up to 4 | up to 5 | up to 6 | up to 7 |
 |---|---|---|---|---|---|
-| observed | 61 | 9 hours | 24 days | 4.0 years | 244 years |
-| turkish (default) | 67 | 14 hours | 38 days | 7.0 years | 470 years |
-| full | 77 | 24 hours | 76 days | 16 years | 1,242 years |
+| observed | 61 | 6 hours | 14 days | 2.4 years | 147 years |
+| turkish (default) | 67 | 8 hours | 23 days | 4.2 years | 283 years |
+| full | 77 | 14 hours | 46 days | 9.7 years | 747 years |
 
-That is about 415 keys a second; the older GCM format (SHA-256, 600,000
-rounds) is about three times faster. The time for each length is printed
+That is about 690 keys a second end to end (the GPU kernel alone does about
+720, around 1 billion SHA-512 compressions a second, near the card's raw
+SHA-512 rate). The older GCM format (SHA-256, 600,000 rounds) is about 2,400
+keys a second. The GPU stretches the next part of each batch while the CPU
+checks the tags of the last, so the tag checks cost almost nothing. The time for each length is printed
 as the search reaches it, from the speed measured on this machine.
 
 ---
