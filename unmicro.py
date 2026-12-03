@@ -28,6 +28,9 @@ except Exception:
     FILETYPE_VERSION = None
 VERSION = '5.1.2'
 EXT = '.cryptedmicro'
+# The OctopusWarrior builds of the bot (2026-11) name their files
+# <name>.crpyted (sic). Every name this tool looks for, longest first.
+EXTS = (EXT, '.crpyted')
 WINDOWS = os.name == 'nt'
 # Newer !micro builds (AES-256-GCM). Same .cryptedmicro extension, so the
 # format is told apart per file: salt(16) | iv(12) | ciphertext | tag(16),
@@ -49,6 +52,17 @@ V2_SALT_MASK = bytes.fromhex('7e9a1f4cd3568b2e1144f039ac6705be')
 V2_KDF_ITERS = 750000
 V2_KDF_HASH = 'sha512'
 GCM_V2_MIN_LEN = len(V2_MAGIC) + 16 + 12 + 16
+# The OctopusWarrior builds (2026-11) write <name>.crpyted as
+# "FLDATAV1" | iv(12) | ciphertext | tag(16), key =
+# PBKDF2-HMAC-SHA512(typed key as UTF-8, FLDATA_SALT, 150000, 32 bytes).
+# The salt is a constant of the build and is not stored in the file, so a
+# key stretch done once serves every file of that build. --fldata-salt
+# replaces it for a build that carries a different one.
+FLDATA_MAGIC = b'FLDATAV1'
+FLDATA_SALT = bytes.fromhex('a37fc2915ed804bb62f31a873dc5490ef72c6b38a19d5074')
+FLDATA_KDF_ITERS = 150000
+FLDATA_KDF_HASH = 'sha512'
+GCM_FLDATA_MIN_LEN = len(FLDATA_MAGIC) + 12 + 16
 GCM_KDF_CACHE_CAP = 200000
 GCM_READ_CHUNK = 1 << 20
 # Key-search tiers that are run against GCM files. Every guess costs a full
@@ -1445,7 +1459,10 @@ def classify_damage(path, size):
         return ('unreadable', 'size could not be read')
     if size == 0:
         return ('empty', 'file is 0 bytes')
-    if not ecb_shaped(size) and not gcm_shaped(size):
+    lay = tagged_layout(path)
+    if lay is not None and size < lay.min_len:
+        return ('stub', '%s file of %d bytes is under the %d byte minimum' % (lay.name, size, lay.min_len))
+    if lay is None and not ecb_shaped(size) and not gcm_shaped(size):
         return ('stub', 'length %d is not a multiple of 16 and is under the %d byte AES-GCM minimum' % (size, GCM_MIN_LEN))
     try:
         with open(long_path(path), 'rb') as fh:
@@ -1456,8 +1473,6 @@ def classify_damage(path, size):
                 tail = _read_exact(fh, DAMAGE_ZERO_RUN)
     except OSError as e:
         return ('unreadable', 'cannot read: %s' % e)
-    if gcm_prefix_len(head) and size < GCM_V2_MIN_LEN:
-        return ('stub', 'MICRO_V2 file of %d bytes is under the %d byte minimum' % (size, GCM_V2_MIN_LEN))
     if len(head) == 16 and head == b'\x00' * 16:
         return ('zero-head', 'first 16 bytes are all zero')
     if len(tail) == DAMAGE_ZERO_RUN and tail == b'\x00' * DAMAGE_ZERO_RUN:
@@ -1561,18 +1576,64 @@ def gcm_kdf_params(salt):
 def v2_kdf(stored_salt):
     return GcmKdf(V2_KDF_HASH, V2_KDF_ITERS, bytes(a ^ V2_SALT_MASK[i % len(V2_SALT_MASK)] for i, a in enumerate(stored_salt)))
 
-def is_micro_v2(path):
-    """True when the file starts with the MICRO_V2 tag. Such a file is
+def fldata_kdf(_stored_salt=b''):
+    return GcmKdf(FLDATA_KDF_HASH, FLDATA_KDF_ITERS, FLDATA_SALT)
+
+def set_fldata_salt(salt):
+    """Use another build's FLDATAV1 salt (bytes)."""
+    global FLDATA_SALT
+    FLDATA_SALT = bytes(salt)
+
+# A tagged GCM file: the tag it starts with, how many salt bytes follow
+# the tag in the file, the smallest whole file, and the GcmKdf for the
+# stored salt. Untagged GCM files are the first format (bare salt first).
+GcmLayout = collections.namedtuple('GcmLayout', 'name magic salt_len min_len kdf')
+GCM_LAYOUTS = (
+    GcmLayout('MICRO_V2', V2_MAGIC, GCM_SALT_LEN, GCM_V2_MIN_LEN, v2_kdf),
+    GcmLayout('FLDATAV1', FLDATA_MAGIC, 0, GCM_FLDATA_MIN_LEN, fldata_kdf),
+)
+GCM_TAG_READ = max(len(l.magic) for l in GCM_LAYOUTS)
+_PLAIN_LAYOUT = GcmLayout('', b'', GCM_SALT_LEN, GCM_MIN_LEN, gcm_kdf_params)
+
+def gcm_layout(head):
+    """The GcmLayout a file starting with head is in, or None (untagged)."""
+    head = bytes(head[:GCM_TAG_READ])
+    for lay in GCM_LAYOUTS:
+        if head[:len(lay.magic)] == lay.magic:
+            return lay
+    return None
+
+def tagged_layout(path):
+    """The tagged layout of the file at path, or None. A tagged file is
     always AES-GCM, whatever its length, and never the ECB format."""
     hit = _V2_HEAD_CACHE.get(path)
     if hit is None:
         try:
             with open(long_path(path), 'rb') as fh:
-                hit = fh.read(len(V2_MAGIC)) == V2_MAGIC
+                hit = gcm_layout(fh.read(GCM_TAG_READ)) or False
         except OSError:
             hit = False
         _V2_HEAD_CACHE[path] = hit
-    return hit
+    return hit or None
+
+def is_tagged_gcm(path):
+    return tagged_layout(path) is not None
+
+def is_micro_v2(path):
+    lay = tagged_layout(path)
+    return lay is not None and lay.magic == V2_MAGIC
+
+def is_fldata(path):
+    lay = tagged_layout(path)
+    return lay is not None and lay.magic == FLDATA_MAGIC
+
+def gcm_file(path, size):
+    """True when the file at path, size bytes, could be a whole GCM file
+    in the layout its first bytes name."""
+    if size is None:
+        return False
+    lay = tagged_layout(path)
+    return size >= (lay.min_len if lay else GCM_MIN_LEN)
 
 def _gcm_password(key_string):
     # Java's PBKDF2WithHmacSHA256/512 feeds the char[] in as UTF-8.
@@ -1606,18 +1667,24 @@ def _read_exact(fh, n):
     return bytes(buf)
 
 def gcm_prefix_len(head):
-    """Bytes before the salt: the MICRO_V2 tag, or nothing."""
-    return len(V2_MAGIC) if bytes(head[:len(V2_MAGIC)]) == V2_MAGIC else 0
+    """Bytes before the salt (or, with no salt in the file, the IV): the
+    tag of a tagged format, or nothing."""
+    lay = gcm_layout(head)
+    return len(lay.magic) if lay else 0
+
+def _layout_of(head):
+    return gcm_layout(head) or _PLAIN_LAYOUT
 
 def gcm_split(data):
     """(kdf, iv, body, tag) of a whole GCM file held in memory."""
-    pre = gcm_prefix_len(data)
-    if len(data) < pre + GCM_MIN_LEN:
+    lay = _layout_of(data)
+    pre = len(lay.magic)
+    if len(data) < lay.min_len:
         raise ValueError('too short to be an AES-GCM file (%d bytes)' % len(data))
-    salt = data[pre:pre + GCM_SALT_LEN]
-    kdf = v2_kdf(salt) if pre else gcm_kdf_params(salt)
-    body = pre + GCM_SALT_LEN + GCM_IV_LEN
-    return (kdf, data[pre + GCM_SALT_LEN:body], data[body:-GCM_TAG_LEN], data[-GCM_TAG_LEN:])
+    salt = data[pre:pre + lay.salt_len]
+    iv_at = pre + lay.salt_len
+    body = iv_at + GCM_IV_LEN
+    return (lay.kdf(salt), data[iv_at:body], data[body:-GCM_TAG_LEN], data[-GCM_TAG_LEN:])
 
 def gcm_header(path):
     """(size, kdf, iv, tag) for a GCM-shaped file, kdf a GcmKdf for the
@@ -1626,15 +1693,15 @@ def gcm_header(path):
         fh.seek(0, 2)
         size = fh.tell()
         fh.seek(0)
-        pre = gcm_prefix_len(_read_exact(fh, len(V2_MAGIC)))
-        if size < pre + GCM_MIN_LEN:
+        lay = _layout_of(_read_exact(fh, GCM_TAG_READ))
+        if size < lay.min_len:
             raise ValueError('too short to be an AES-GCM file (%d bytes)' % size)
-        fh.seek(pre)
-        salt = _read_exact(fh, GCM_SALT_LEN)
+        fh.seek(len(lay.magic))
+        salt = _read_exact(fh, lay.salt_len)
         iv = _read_exact(fh, GCM_IV_LEN)
         fh.seek(size - GCM_TAG_LEN)
         tag = _read_exact(fh, GCM_TAG_LEN)
-    return (size, v2_kdf(salt) if pre else gcm_kdf_params(salt), iv, tag)
+    return (size, lay.kdf(salt), iv, tag)
 
 def gcm_stream(path, size, iv, tag, dk, keep=True, sink=None):
     """Run GCM over the file body under derived key dk. Returns
@@ -1648,9 +1715,10 @@ def gcm_stream(path, size, iv, tag, dk, keep=True, sink=None):
     out = [] if keep else None
     try:
         with open(long_path(path), 'rb') as fh:
-            pre = gcm_prefix_len(_read_exact(fh, len(V2_MAGIC)))
-            remaining = size - pre - GCM_OVERHEAD
-            fh.seek(pre + GCM_SALT_LEN + GCM_IV_LEN)
+            lay = _layout_of(_read_exact(fh, GCM_TAG_READ))
+            body = len(lay.magic) + lay.salt_len + GCM_IV_LEN
+            remaining = size - body - GCM_TAG_LEN
+            fh.seek(body)
             while remaining > 0:
                 chunk = _read_exact(fh, min(GCM_READ_CHUNK, remaining))
                 if not chunk:
@@ -1701,7 +1769,7 @@ def decrypt_file(path, key_string, verify=True, scheme='ecb'):
     """scheme: 'ecb' (original !micro), 'gcm' (newer !micro), or 'auto'
     (GCM first when the file is long enough, then ECB if the length allows
     it). Returns (plaintext, verified, error)."""
-    if scheme == 'gcm' or is_micro_v2(path):
+    if scheme == 'gcm' or is_tagged_gcm(path):
         return _decrypt_gcm(path, key_string)
     if scheme == 'auto':
         size = file_size(path)
@@ -1739,10 +1807,17 @@ PRUNE_DIRS = {'$recycle.bin', 'system volume information', 'winsxs', '$windows.~
 # user folder called Dev, Run or Recovery further down is still searched.
 PRUNE_ROOT_DIRS = {'windows', 'recovery', 'proc', 'sys', 'dev', 'run', 'snap'}
 
+def strip_ext(name):
+    low = name.lower()
+    for e in EXTS:
+        if low.endswith(e):
+            return name[:-len(e)]
+    return name
+
 def is_encrypted_name(name):
     # Windows names are case-insensitive, and copies made through other
     # tools can come back as .CRYPTEDMICRO.
-    return name.lower().endswith(EXT)
+    return name.lower().endswith(EXTS)
 
 def candidate_roots():
     roots = []
@@ -2723,7 +2798,7 @@ def gcm_probe_order(files):
     least PROBE_MIN_BYTES first where there are any, spread across sizes and
     across folders (see select_probes). At most GCM_ROTATE_FILES are
     returned, which is as many as any tier uses."""
-    cands = [(s, p) for s, p in ((file_size(p), p) for p in files) if gcm_shaped(s)]
+    cands = [(s, p) for s, p in ((file_size(p), p) for p in files) if gcm_file(p, s)]
     if not cands:
         return []
     lo, hi = probe_size_bounds()
@@ -3170,7 +3245,7 @@ def map_gcm_keys_to_files(files, keys, workers=1, quiet=False, gpu=None):
     One PBKDF2 per key per file, so this runs across the worker pool (or,
     with gpu, on the GPU, leaving only the tag checks to the pool), and the
     derived keys come back to be reused when the files are written."""
-    jobs = [(p, list(keys)) for p in files if gcm_shaped(file_size(p))]
+    jobs = [(p, list(keys)) for p in files if gcm_file(p, file_size(p))]
     mapping = {}
     if not jobs:
         return mapping
@@ -3219,7 +3294,7 @@ def find_all_gcm_keys(files, plan, workers=1, limit=None, quiet=False, max_passe
     files, so the files already opened are not held back behind a long
     search for the stragglers."""
     mapping = {}
-    remaining = [f for f in files if gcm_shaped(file_size(f))]
+    remaining = [f for f in files if gcm_file(f, file_size(f))]
     tried_total = 0
     passes = 0
     while remaining and passes < max_passes:
@@ -4220,7 +4295,7 @@ def init_gpu_gcm(quiet=False):
     return gpu
 
 def mirrored_path(out_root, src_path, flat=False):
-    base = os.path.basename(src_path)[:-len(EXT)]
+    base = strip_ext(os.path.basename(src_path))
     if flat:
         return os.path.join(out_root, base)
     p = os.path.abspath(os.path.dirname(src_path))
@@ -4321,9 +4396,9 @@ def main(argv=None):
             return code
 
 def run_once(argv):
-    ap = argparse.ArgumentParser(prog='unmicro.py', description='Decrypt files encrypted by the Dev7 / Micro ransomware (.cryptedmicro). Your encrypted files are never modified.', formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(prog='unmicro.py', description='Decrypt files encrypted by the Dev7 / Micro ransomware (.cryptedmicro, .crpyted). Your encrypted files are never modified.', formatter_class=argparse.RawDescriptionHelpFormatter)
     g_src = ap.add_argument_group('finding the files')
-    g_src.add_argument('--in', dest='src', help='encrypted file, or directory containing .cryptedmicro files')
+    g_src.add_argument('--in', dest='src', help='encrypted file, or directory containing .cryptedmicro or .crpyted files')
     g_src.add_argument('--auto', action='store_true', help='search every drive and user location for encrypted files')
     g_src.add_argument('--scan-root', action='append', default=[], help='extra root to search under --auto, repeatable')
     g_src.add_argument('--no-prune', action='store_true', help='do not skip system folders while scanning, much slower')
@@ -4347,7 +4422,8 @@ def run_once(argv):
     g_key.add_argument('--max-candidates', type=int, help='give up after this many guesses')
     g_key.add_argument('--dumb-brute', dest='dumb_brute', action='store_true', help='classic incremental brute force: every string from 1 character up to the longest recovered key, over the Turkish+English alphabet these operators type. Follows the structure of the known keys, not a dictionary. Exhaustive, so only the short lengths finish; it pauses and asks before a length that would take too long. Runs after --brute')
     g_key.add_argument('--charset', choices=('observed', 'turkish', 'full'), default='turkish', help="alphabet for --dumb-brute: 'observed' only the characters in the recovered keys, 'turkish' (default) adds Turkish and English lowercase and digits, 'full' adds uppercase too. Wider is more coverage but a much bigger search")
-    g_key.add_argument('--gcm-brute', dest='gcm_brute', action='store_true', help='also brute force the AES-GCM files (both the older GCM format and MICRO_V2): every string from --min-len to --max-len characters over --charset, after the other methods. Every guess costs a full PBKDF2 key stretch (750,000 rounds of SHA-512 for MICRO_V2), so even with --gpu this is slow past 4 characters; the time each length will take is printed before it starts. Add --checkpoint FILE so a long run can resume')
+    g_key.add_argument('--fldata-salt', dest='fldata_salt', metavar='HEX', help='the fixed PBKDF2 salt of the build that wrote the .crpyted (FLDATAV1) files, as hex, when it is not the one built in (%s)' % FLDATA_SALT.hex())
+    g_key.add_argument('--gcm-brute', dest='gcm_brute', action='store_true', help='also brute force the AES-GCM files (the older GCM format, MICRO_V2 and FLDATAV1/.crpyted): every string from --min-len to --max-len characters over --charset, after the other methods. Every guess costs a full PBKDF2 key stretch (750,000 rounds of SHA-512 for MICRO_V2, 150,000 for FLDATAV1), so even with --gpu this is slow past 4 characters; the time each length will take is printed before it starts. Add --checkpoint FILE so a long run can resume')
     g_key.add_argument('--min-len', dest='min_len', type=int, default=1, metavar='N', help='shortest key length for --gcm-brute (default 1)')
     g_key.add_argument('--max-len', dest='max_len', type=int, default=GCM_BRUTE_MAX_LEN, metavar='N', help='longest key length for --gcm-brute (default %d)' % GCM_BRUTE_MAX_LEN)
     g_key.add_argument('--scavenge', action='append', default=[], metavar='FILE', help='pull candidate keys out of an UNENCRYPTED dump (a memory image, pagefile, hibernation file, strings listing or implant log) and try them first. The key is a typed string and often survives there in the clear. Repeatable. Never point this at an encrypted file')
@@ -4369,6 +4445,11 @@ def run_once(argv):
     g_out.add_argument('-y', '--yes', action='store_true', help='answer yes to prompts, such as continuing --dumb-brute into a long length. For unattended runs')
     ap.add_argument('--version', action='version', version='unmicro.py ' + VERSION)
     args = ap.parse_args(argv)
+    if args.fldata_salt:
+        try:
+            set_fldata_salt(bytes.fromhex(args.fldata_salt.strip()))
+        except ValueError:
+            ap.error('--fldata-salt must be hex, e.g. %s' % FLDATA_SALT.hex())
     STATUS.configure(quiet=args.quiet, verbose=args.verbose, identify=args.identify)
     RESULT.clear()
 
@@ -4475,7 +4556,7 @@ def run_once(argv):
         files = collect(args.src, args.recursive or os.path.isdir(args.src))
     if not files:
         STATUS.live_done()
-        print('No %s files were found.' % EXT)
+        print('No %s files were found.' % ' or '.join(EXTS))
         if not args.auto and not args.file_list:
             print('Check that the location is right, or run the whole-machine search.')
         return 1
@@ -4563,7 +4644,7 @@ def run_once(argv):
             elif not args.quiet:
                 print('GPU brute self-test passed (on-device candidates match the CPU).')
         gcm_gpu = None
-        if args.gpu and any((gcm_shaped(sizes[f]) for f in files)):
+        if args.gpu and any((gcm_file(f, sizes[f]) for f in files)):
             gcm_gpu = init_gpu_gcm(quiet=args.quiet)
         gpu_active = gpu is not None
         gate_at = 5 * 10 ** 11 if gpu_active else 50000000
@@ -4645,9 +4726,10 @@ def run_once(argv):
         # 16 one time in sixteen; anything else cannot be the original ECB
         # format. Block-aligned files can be either, and are settled below.
         # A MICRO_V2 file says what it is, so it is GCM at any length.
-        gcm_only = [f for f in files if gcm_shaped(sizes[f]) and (not ecb_shaped(sizes[f]) or is_micro_v2(f))]
-        ecb_cand = [f for f in files if ecb_shaped(sizes[f]) and not is_micro_v2(f)]
+        gcm_only = [f for f in files if gcm_file(f, sizes[f]) and (not ecb_shaped(sizes[f]) or is_tagged_gcm(f))]
+        ecb_cand = [f for f in files if ecb_shaped(sizes[f]) and not is_tagged_gcm(f)]
         n_v2 = sum(1 for f in gcm_only if is_micro_v2(f))
+        n_fl = sum(1 for f in gcm_only if is_fldata(f))
         STATUS.start_search()
         STATUS.arm_pause(interactive)
         try:
@@ -4659,10 +4741,12 @@ def run_once(argv):
                     else:
                         STATUS.say('test takes about a second on these, so only the quick methods are used on them.')
                     STATUS.tech('%d file(s) are in the newer AES-256-GCM format (per-file salt and IV),' % len(gcm_only))
-                    if len(gcm_only) - n_v2:
-                        STATUS.tech('  %d with PBKDF2-SHA256 at 600,000 rounds' % (len(gcm_only) - n_v2))
+                    if len(gcm_only) - n_v2 - n_fl:
+                        STATUS.tech('  %d with PBKDF2-SHA256 at 600,000 rounds' % (len(gcm_only) - n_v2 - n_fl))
                     if n_v2:
                         STATUS.tech('  %d tagged MICRO_V2: PBKDF2-SHA512 at 750,000 rounds over a masked salt' % n_v2)
+                    if n_fl:
+                        STATUS.tech('  %d tagged FLDATAV1 (.crpyted): PBKDF2-SHA512 at 150,000 rounds over the build\'s fixed salt' % n_fl)
                     STATUS.tech('Every guess costs a full key stretch on these, so they get the supplied,')
                     if gcm_brute:
                         STATUS.tech('recovered and variant keys, then the --gcm-brute lengths; the fitted')
@@ -4718,13 +4802,13 @@ def run_once(argv):
                 tried += etried
                 merge(emap, 'ecb')
                 ecb_keys.extend(k for k in emap if k not in ecb_keys)
-                leftover = [f for f in eun if gcm_shaped(sizes[f]) and f not in file_scheme]
+                leftover = [f for f in eun if gcm_file(f, sizes[f]) and f not in file_scheme]
             else:
                 leftover = []
             # The same typed key can be reused across both builds, so a key
             # the ECB search found is tried on every GCM file still closed.
             done = covered_now()
-            closed_gcm = [f for f in files if gcm_shaped(sizes[f]) and f not in done]
+            closed_gcm = [f for f in files if gcm_file(f, sizes[f]) and f not in done]
             if ecb_keys and closed_gcm:
                 if not args.quiet:
                     STATUS.tech('  trying the ECB key(s) on %d still-closed file(s) as AES-GCM' % len(closed_gcm))
@@ -4776,7 +4860,7 @@ def run_once(argv):
             STATUS.live_done()
             STATUS.say()
             STATUS.say('No key opened any file (%s keys tried).' % fmt_count(tried))
-            n_gcm = sum((1 for f in files if gcm_shaped(sizes[f]) and (not ecb_shaped(sizes[f]) or is_micro_v2(f))))
+            n_gcm = sum((1 for f in files if gcm_file(f, sizes[f]) and (not ecb_shaped(sizes[f]) or is_tagged_gcm(f))))
             if probed and len(probed) < n_gcm:
                 STATUS.tech('The AES-GCM guesses were checked against %d of the %d AES-GCM' % (len(probed), n_gcm))
                 STATUS.tech('file(s), picked from different folders and favouring files over 10 MB.')
@@ -4784,7 +4868,7 @@ def run_once(argv):
                 STATUS.tech('copy a few of them to a folder and run with --in on that folder.')
             STATUS.tech('The key is a string the operator typed. It is not derived from anything in')
             STATUS.tech('the file and cannot be read out of the ciphertext. AES-256 is not being attacked.')
-            any_ecb = any((ecb_shaped(sizes[f]) and not is_micro_v2(f) for f in files))
+            any_ecb = any((ecb_shaped(sizes[f]) and not is_tagged_gcm(f) for f in files))
             return report(2, locked=list(unmatched), stopped_early=stopped_early, next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb, args.gcm_brute))
         STATUS.live_done()
         STATUS.say()
@@ -4801,7 +4885,7 @@ def run_once(argv):
         covered = set()
         for hits in mapping.values():
             covered.update(hits)
-        any_ecb = any((ecb_shaped(sizes.get(f)) and not is_micro_v2(f) for f in files))
+        any_ecb = any((ecb_shaped(sizes.get(f)) and not is_tagged_gcm(f) for f in files))
         return report(0, keys=list(mapping), covered=len(covered), locked=[f for f in files if f not in covered], stopped_early=stopped_early,
                       next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb, args.gcm_brute))
     STATUS.stage(4, 'Recovering your files', 'Unlocking each file with the key found and checking the result. Your encrypted\nfiles are not changed; recovered files are saved to a new folder.')
@@ -4938,7 +5022,7 @@ def run_once(argv):
         if any((s == 'gcm' for s in file_scheme.values())):
             STATUS.tech('For the newer AES-GCM files, verified means the 128-bit authentication tag')
             STATUS.tech('matched, which proves the key and every byte.')
-    any_ecb = any((ecb_shaped(sizes.get(f)) and not is_micro_v2(f) for f in files))
+    any_ecb = any((ecb_shaped(sizes.get(f)) and not is_tagged_gcm(f) for f in files))
     code = 0 if recovered or unverified else 3
     return report(code, recovered=recovered, unverified=unverified, locked=leftover, failed=failed_items, keys=list(mapping),
                   stopped_early=stopped_early, next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb, args.gcm_brute) if leftover else None)
@@ -5207,7 +5291,7 @@ def ui_preview(st):
     if bad:
         print('%d of them %s damaged (empty, cut short or zero-filled) and will be set aside.' % (len(bad), 'looks' if len(bad) == 1 else 'look'))
     if not files:
-        print('Nothing here ends in %s. Go back and check the location.' % EXT)
+        print('Nothing here ends in %s. Go back and check the location.' % ' or '.join(EXTS))
         return
     if not st['identify']:
         out = st['out'] or DEFAULT_OUT_DIR

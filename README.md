@@ -8,7 +8,7 @@ https://throne.com/rho-9-official
 # unmicro
 
 Free decryptor for files encrypted by the **Dev7 / Micro** ransomware family,
-the ones renamed to `.cryptedmicro`.
+the ones renamed to `.cryptedmicro`, and the newer builds' `.crpyted` (sic).
 
 > **Warning: 5.0 is experimental and may contain bugs.** It is the first
 > release as one program (the window with the engine built in).
@@ -600,6 +600,25 @@ Everything above about GCM files applies; only the key stretch differs, and
 both formats can be mixed in one folder. The recovered keys work on these too.
 Before 5.2, unmicro read the salt from the first byte of these files, so no
 key, even the right one, could open them.
+
+### FLDATAV1 / `.crpyted` (5.2)
+
+The OctopusWarrior builds of the bot (late November 2026) rename files to
+`<name>.crpyted` (spelled that way) and change the layout again:
+
+```
+file       = "FLDATAV1" | iv(12) | ciphertext | tag(16)
+key        = PBKDF2-HMAC-SHA512(keyString as UTF-8, salt, 150000 rounds, 32 bytes)
+salt       = a37fc2915ed804bb62f31a873dc5490ef72c6b38a19d5074   (fixed in the build, not in the file)
+cipher     = AES/GCM/NoPadding, 128-bit tag
+```
+
+A `.crpyted` file is the original length plus 36 bytes. unmicro finds both
+extensions, and the tag sends these files to the GCM search at any length.
+Because the salt is the same for every file of the build, one key stretch
+tests a guess against all of them, and at 150,000 rounds a guess costs about
+a fifth of a MICRO_V2 guess. If a later build carries a different salt, give
+it with `--fldata-salt HEX`.
 
 ### Brute force on the GCM files (`--gcm-brute`, 5.2)
 

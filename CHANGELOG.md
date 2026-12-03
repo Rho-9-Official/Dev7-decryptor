@@ -5,6 +5,16 @@ All notable changes to unmicro, the Dev7 / Micro (`.cryptedmicro`) decryptor.
 ## Unreleased (5.2.0)
 
 ### Added
+- **`.crpyted` (FLDATAV1) files open.** The OctopusWarrior builds of the bot
+  (late November 2026) write `<name>.crpyted` (sic) as
+  `"FLDATAV1" | iv | ciphertext | tag`, key = PBKDF2-HMAC-SHA512 at 150,000
+  rounds over a 24-byte salt fixed in the build and not stored in the file
+  (format taken from the decompiled bot; the lab's encrypted copies are each
+  exactly 36 bytes longer than the original, as the layout says). unmicro
+  looks for both extensions, sends these files to the GCM search at any
+  length, and stretches each guess once for all of them. `--fldata-salt HEX`
+  sets the salt for a build that carries another one. The GPU key stretch,
+  `--gcm-brute` and the GUI's file search and format labels cover them too.
 - **MICRO_V2 files open.** Builds of the bot from November 2026 write
   `"MICRO_V2" | salt | iv | ciphertext | tag` and derive the key with
   PBKDF2-HMAC-SHA512 at 750,000 rounds over the salt XOR a constant mask

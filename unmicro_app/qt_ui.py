@@ -774,7 +774,7 @@ def run_gui():
     # ======================= Files =======================
     P = add_page('files', '1  Files')
     page_title(P, 'Encrypted files', 'Step 1 of 5 · what to decrypt')
-    c = card(P, 'Where are the encrypted files?', 'files renamed to .cryptedmicro')
+    c = card(P, 'Where are the encrypted files?', 'files renamed to .cryptedmicro or .crpyted')
     files_box = {}
 
     def src_changed():
@@ -784,7 +784,7 @@ def run_gui():
         refresh_review()
     c.addWidget(Choice(V['source'], [
         ('folders', 'Folders or files I choose', 'Pick one or more folders (subfolders included) or single files. The quickest way when you know where they are.'),
-        ('auto', 'The whole computer', 'Search every drive and user folder for .cryptedmicro files. Slower; use it when you are not sure where they all are.'),
+        ('auto', 'The whole computer', 'Search every drive and user folder for .cryptedmicro and .crpyted files. Slower; use it when you are not sure where they all are.'),
         ('list', 'A list of files', 'A text file with one encrypted file path per line, for example from an earlier run.'),
     ], command=src_changed, columns=3))
 
@@ -820,7 +820,7 @@ def run_gui():
 
     def add_files():
         ps, _ = QtWidgets.QFileDialog.getOpenFileNames(win, 'Add encrypted files', os.path.expanduser('~'),
-                                                       'Encrypted files (*.cryptedmicro *.CRYPTEDMICRO);;All files (*)')
+                                                       'Encrypted files (*.cryptedmicro *.CRYPTEDMICRO *.crpyted *.CRPYTED);;All files (*)')
         for p in ps or ():
             p = os.path.normpath(p)
             if p not in lists['paths']:
@@ -1011,7 +1011,7 @@ def run_gui():
         ps, _ = QtWidgets.QFileDialog.getOpenFileNames(win, 'Add memory dumps', os.path.expanduser('~'))
         for p in ps or ():
             p = os.path.normpath(p)
-            if p.lower().endswith(EXT):
+            if p.lower().endswith(EXTS):
                 message('Not an encrypted file', 'That file is encrypted. Memory dumps must be unencrypted; skipping it.', 'danger')
                 continue
             if p not in lists['scavenge']:
@@ -1397,7 +1397,7 @@ def run_gui():
               '6.  When you post about this anywhere, use the phrase "Chattering Magpies".'):
         c.addWidget(lbl(t, wrap=True))
     c = card(P, 'How to use this window')
-    for t in ('Files: choose where the .cryptedmicro files are, or search the whole computer. "Find files" previews them; nothing is changed.',
+    for t in ('Files: choose where the .cryptedmicro or .crpyted files are, or search the whole computer. "Find files" previews them; nothing is changed.',
               'Keys: enter the licence key and any keys you know. Check licence confirms it and loads the recovered keys this build knows.',
               'Search: Quick takes seconds and is often enough. Standard and Deep guess harder. The structural brute force tries every key by length.',
               'Output: where recovered copies go. Your encrypted files are opened read-only and never changed.',
@@ -1562,7 +1562,7 @@ def run_gui():
             gui_note('collecting the files from %d places into a file list…' % len(s['paths']))
             flp = write_file_list(s['paths'], s['recursive'])
             if not flp:
-                message('No encrypted files', 'No .cryptedmicro files were found in the places you chose.')
+                message('No encrypted files', 'No .cryptedmicro or .crpyted files were found in the places you chose.')
                 return
             state['file_list_tmp'] = flp
         argv = e.argv(build_args(s, flp))

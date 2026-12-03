@@ -38,6 +38,7 @@ from . import __version__ as APP_VERSION  # noqa: E402
 WINDOWS = os.name == 'nt'
 MACOS = sys.platform == 'darwin'
 EXT = '.cryptedmicro'
+EXTS = (EXT, '.crpyted')
 LICENSE_ENV = 'UNMICRO_LICENSE'
 CONTACT = 'recon@rho-9.com'
 
@@ -562,7 +563,7 @@ def quote_arg(s):
 
 
 def find_encrypted(paths, recursive=True, cancel=None, limit=200000):
-    """Yield (path, size) for .cryptedmicro files under paths."""
+    """Yield (path, size) for .cryptedmicro and .crpyted files under paths."""
     seen = 0
     for p in paths:
         if os.path.isfile(p):
@@ -577,7 +578,7 @@ def find_encrypted(paths, recursive=True, cancel=None, limit=200000):
             if not recursive:
                 dirs[:] = []
             for f in files:
-                if f.lower().endswith(EXT):
+                if f.lower().endswith(EXTS):
                     fp = os.path.join(root, f)
                     try:
                         yield (fp, os.path.getsize(fp))
@@ -590,14 +591,17 @@ def find_encrypted(paths, recursive=True, cancel=None, limit=200000):
 
 def guess_format(size, path=None):
     """Format label for the scan summary. With path, the first bytes are
-    read too, since a MICRO_V2 file can be any length."""
+    read too, since a tagged (MICRO_V2, FLDATAV1) file can be any length."""
     if size == 0:
         return 'empty (damaged)'
     if path is not None and size >= 8:
         try:
             with open(path, 'rb') as fh:
-                if fh.read(8) == b'MICRO_V2':
-                    return 'newest (MICRO_V2, AES-GCM)' if size >= 52 else 'too short (damaged)'
+                tag = fh.read(8)
+                if tag == b'MICRO_V2':
+                    return 'newer (MICRO_V2, AES-GCM)' if size >= 52 else 'too short (damaged)'
+                if tag == b'FLDATAV1':
+                    return 'newest (FLDATAV1 .crpyted, AES-GCM)' if size >= 36 else 'too short (damaged)'
         except OSError:
             pass
     if size % 16 == 0:
