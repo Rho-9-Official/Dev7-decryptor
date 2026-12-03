@@ -4432,6 +4432,9 @@ def run_once(argv):
     g_out = ap.add_argument_group('output')
     g_out.add_argument('--out', dest='dst', help='directory to write recovered files into')
     g_out.add_argument('--identify', action='store_true', help='only work out which key applies, write nothing')
+    g_out.add_argument('--in-place', dest='in_place', action='store_true', help='restore each verified file to where it was, under its old name, next to its encrypted copy. Nothing is overwritten (a different file already there keeps its name; the restored copy gets " (restored)"). The encrypted copies are left alone; a journal in the --out folder records every file. At the end you are asked whether the restored files work; only then are the encrypted copies moved into a zip, which is read back and checked before any of them is deleted. Files that cannot be verified still go to the --out folder')
+    g_out.add_argument('--archive-encrypted', dest='archive_journal', metavar='JOURNAL', help='the last step of --in-place on its own, for later: move the encrypted copies listed in this restore journal into a zip (checked before anything is deleted). No license needed')
+    g_out.add_argument('--archive-to', dest='archive_to', metavar='DIR', help='folder for the zip of encrypted copies (default: the folder the journal is in)')
     g_out.add_argument('--flat', action='store_true', help='write everything into one folder instead of mirroring paths')
     g_out.add_argument('--overwrite', action='store_true', help='overwrite instead of adding a numeric suffix')
     g_out.add_argument('--keep-unverified', action='store_true', help='also write files that failed verification, suffixed .UNVERIFIED')
@@ -4456,6 +4459,13 @@ def run_once(argv):
     # Routes that do not need a license, in order.
     if args.self_test:
         return self_test()
+
+    if args.archive_journal:
+        return run_archive(args.archive_journal, args.archive_to, quiet=args.quiet)
+    if args.in_place and args.identify:
+        ap.error('--in-place restores files; --identify writes nothing. Use one of them')
+    if args.in_place and args.overwrite:
+        ap.error('--in-place never overwrites a file; leave out --overwrite')
 
     if args.gpu_info:
         try:
@@ -4888,8 +4898,22 @@ def run_once(argv):
         any_ecb = any((ecb_shaped(sizes.get(f)) and not is_tagged_gcm(f) for f in files))
         return report(0, keys=list(mapping), covered=len(covered), locked=[f for f in files if f not in covered], stopped_early=stopped_early,
                       next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb, args.gcm_brute))
-    STATUS.stage(4, 'Recovering your files', 'Unlocking each file with the key found and checking the result. Your encrypted\nfiles are not changed; recovered files are saved to a new folder.')
+    in_place = bool(getattr(args, 'in_place', False))
+    if in_place:
+        short = in_place_space_problems(sorted(set(p for hits in mapping.values() for p in hits)))
+        if short:
+            STATUS.say()
+            STATUS.say('Not enough free space to restore the files where they were:')
+            for d, need, free in short:
+                STATUS.say('    %s: needs about %s, has %s free' % (d, human_bytes(need), human_bytes(free)))
+            STATUS.say('Restoring into %s instead (another drive is best: --out D:\\recovered).' % os.path.abspath(args.dst))
+            in_place = False
+    if in_place:
+        STATUS.stage(4, 'Restoring your files', 'Unlocking each file with the key found and checking the result. Each checked\nfile goes back where it was, next to its encrypted copy, which is not changed.')
+    else:
+        STATUS.stage(4, 'Recovering your files', 'Unlocking each file with the key found and checking the result. Your encrypted\nfiles are not changed; recovered files are saved to a new folder.')
     os.makedirs(long_path(args.dst), exist_ok=True)
+    journal = RestoreJournal.create(args.dst) if in_place else None
     recovered = unverified = failed = 0
     failed_items = []
     n_write = len(set(p for hits in mapping.values() for p in hits))
@@ -4927,6 +4951,9 @@ def run_once(argv):
             scheme = 'auto' if forced else file_scheme.get(path, 'ecb')
             base = mirrored_path(args.dst, path, flat=args.flat)
             tmp = base + '.part'
+            ip_tmp = in_place_temp(path) if in_place else None
+            if ip_tmp and scheme == 'gcm':
+                tmp = ip_tmp
             pt = None
             try:
                 if scheme == 'gcm':
@@ -4934,7 +4961,7 @@ def run_once(argv):
                     # never has to fit in memory. The .part file only becomes
                     # the recovered file once the tag has verified.
                     try:
-                        os.makedirs(long_path(os.path.dirname(base) or '.'), exist_ok=True)
+                        os.makedirs(long_path(os.path.dirname(tmp) or '.'), exist_ok=True)
                         with open(long_path(tmp), 'wb') as fh:
                             err = gcm_decrypt_to(path, key_string, fh)
                     except OSError as e:
@@ -4962,6 +4989,26 @@ def run_once(argv):
                     out_len = len(pt)
                     head = pt[:_DETECT_HEAD]
                 label, canon = identify(head[:16])
+                if ip_tmp and verified and not forced:
+                    # Back where it was, under its old name; never over
+                    # another file. The name is the one the file had on this
+                    # machine, so extensions are not changed here.
+                    try:
+                        if pt is not None:
+                            tmp = ip_tmp
+                            with open(long_path(tmp), 'wb') as fh:
+                                fh.write(pt)
+                        entry = journal.place(path, tmp, label)
+                    except OSError as e:
+                        problem(path, 'cannot restore in place: %s' % e)
+                        failed += 1
+                        _remove_quietly(tmp)
+                        continue
+                    recovered += 1
+                    if not args.quiet and show_each:
+                        how = {'restored': 'Restored', 'already-there': 'Already there (same bytes)', 'renamed': 'Restored as'}[entry['status']]
+                        print('  %s: %s  (%s, %s)' % (how, entry['restored'] if entry['status'] == 'renamed' else os.path.basename(entry['restored']), label or 'unknown type', human_bytes(out_len)))
+                    continue
                 dest = base
                 fix = plan_extension_fix(dest, head) if args.fix_ext else None
                 if fix:
@@ -5024,8 +5071,410 @@ def run_once(argv):
             STATUS.tech('matched, which proves the key and every byte.')
     any_ecb = any((ecb_shaped(sizes.get(f)) and not is_tagged_gcm(f) for f in files))
     code = 0 if recovered or unverified else 3
-    return report(code, recovered=recovered, unverified=unverified, locked=leftover, failed=failed_items, keys=list(mapping),
-                  stopped_early=stopped_early, next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb, args.gcm_brute) if leftover else None)
+    where = {}
+    if journal is not None and journal.entries:
+        where['out'] = 'their original folders' + (' (others in %s)' % args.dst if unverified or recovered > len(journal.entries) else '')
+    rc = report(code, recovered=recovered, unverified=unverified, locked=leftover, failed=failed_items, keys=list(mapping), **where,
+                stopped_early=stopped_early, next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb, args.gcm_brute) if leftover else None)
+    if journal is not None:
+        journal.save()
+        finish_in_place(journal, args)
+    return rc
+
+def finish_in_place(journal, args):
+    """After a --in-place run: say what happened, then ask (on a terminal,
+    or the app's window) whether to move the encrypted copies into a zip."""
+    c = journal.counts()
+    if not journal.entries:
+        return
+    print()
+    print('Restored where they were: %s file(s)' % fmt_count(c['restored'] + c['renamed'] + c['already-there']))
+    if c['already-there']:
+        print('  %s were already there with the same contents' % fmt_count(c['already-there']))
+    if c['renamed']:
+        print('  %s were saved as "... (restored)" because a different file already had the name' % fmt_count(c['renamed']))
+    print('Restore journal: %s' % journal.path)
+    print('Your encrypted copies have not been changed, moved or deleted.')
+    print()
+    print('Open a few of the restored files now (photos, documents, anything important)')
+    print('and check they look right.')
+    interactive = bool(getattr(sys.stdin, 'isatty', lambda: False)()) and not args.yes
+    ans = ''
+    if interactive:
+        try:
+            ans = input(ARCHIVE_PROMPT).strip().lower()
+        except EOFError:
+            ans = ''
+    if ans in ('y', 'yes'):
+        print()
+        run_archive(journal.path, args.archive_to, quiet=args.quiet)
+        return
+    print('The encrypted copies are where they were. When you are happy with the restored')
+    print('files, this moves them into a zip (checked before anything is deleted):')
+    print('    %s' % ui_command_line(['--archive-encrypted', journal.path]))
+
+# ---------------------------------------------------------------------------
+# Restore in place (--in-place). Each file the key opens and that verifies
+# is written back next to its encrypted copy, under the name it had before
+# (the encrypted name minus the attack's extension). Nothing is overwritten:
+# a file already there with the same bytes counts as restored, a different
+# one keeps its name and the restored copy gets " (restored)". The encrypted
+# copies are not touched by the restore. A journal (JSON, in the output
+# folder) records every file. Only after the person says the restored files
+# work are the encrypted copies moved into a zip: written in full, read back
+# and hash-checked member by member, and only then deleted, each one only if
+# it has not changed since it was zipped. --archive-encrypted JOURNAL does
+# that step later, for someone who wants to check their files first.
+# ---------------------------------------------------------------------------
+RESTORE_JOURNAL_PREFIX = 'unmicro-restore-'
+RESTORE_PART_SUFFIX = '.unmicro-part'
+ARCHIVE_PREFIX = 'unmicro-encrypted-originals-'
+ARCHIVE_MANIFEST = 'unmicro-archive-manifest.json'
+ARCHIVE_PROMPT = 'Move the encrypted copies into a zip now? [y/N] '
+ARCHIVE_SPACE_MARGIN = 256 << 20
+RESTORED_STATUSES = ('restored', 'already-there', 'renamed')
+
+def _sha256_file(path, chunk=1 << 20):
+    h = hashlib.sha256()
+    with open(long_path(path), 'rb') as fh:
+        while True:
+            b = fh.read(chunk)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+def _fsync_path(path):
+    with open(long_path(path), 'rb+') as fh:
+        os.fsync(fh.fileno())
+
+def in_place_target(enc_path):
+    """Where the file stood before it was encrypted."""
+    enc_path = os.path.abspath(enc_path)
+    return os.path.join(os.path.dirname(enc_path), strip_ext(os.path.basename(enc_path)))
+
+def in_place_temp(enc_path):
+    """A hidden working file next to the target, on the same volume, so the
+    finished file is moved into place in one step."""
+    t = in_place_target(enc_path)
+    return os.path.join(os.path.dirname(t), '.' + os.path.basename(t) + RESTORE_PART_SUFFIX)
+
+def _place_new(src, dst):
+    """Move src to dst only if dst does not exist. A hard link fails on an
+    existing name on every platform, so no file is ever replaced; on a
+    volume without hard links (FAT, some network shares) it falls back to a
+    rename after checking the name is free."""
+    try:
+        os.link(long_path(src), long_path(dst))
+    except FileExistsError:
+        raise
+    except (OSError, AttributeError, NotImplementedError):
+        if os.path.lexists(long_path(dst)):
+            raise FileExistsError(dst)
+        os.rename(long_path(src), long_path(dst))
+        return
+    os.remove(long_path(src))
+
+def _volume_key(path):
+    probe = os.path.abspath(path)
+    while not os.path.exists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    try:
+        return os.stat(probe).st_dev
+    except OSError:
+        return probe
+
+def _free_bytes(path):
+    import shutil
+    probe = os.path.abspath(path)
+    while not os.path.exists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    return shutil.disk_usage(probe).free
+
+def in_place_space_problems(paths, margin=ARCHIVE_SPACE_MARGIN):
+    """[(folder, need, free)] for each volume that cannot hold the restored
+    copies of paths next to their encrypted ones. A restored file is never
+    larger than its encrypted copy, so that size is the bound."""
+    need = {}
+    where = {}
+    for p in paths:
+        d = os.path.dirname(os.path.abspath(p))
+        k = _volume_key(d)
+        need[k] = need.get(k, 0) + (file_size(p) or 0)
+        where.setdefault(k, d)
+    out = []
+    for k, n in need.items():
+        free = _free_bytes(where[k])
+        if free < n + margin:
+            out.append((where[k], n, free))
+    return out
+
+class RestoreJournal(object):
+    """Every file a --in-place run restored, saved as it goes so a run that
+    is cut short still leaves a record."""
+
+    def __init__(self, path, data):
+        self.path = path
+        self.data = data
+        self._dirty = 0
+
+    @classmethod
+    def create(cls, folder):
+        os.makedirs(long_path(folder), exist_ok=True)
+        stamp = time.strftime('%Y%m%d-%H%M%S')
+        path = unique_path(os.path.join(os.path.abspath(folder), '%s%s.json' % (RESTORE_JOURNAL_PREFIX, stamp)))
+        j = cls(path, {'format': 'unmicro-restore/1', 'version': VERSION, 'created': time.strftime('%Y-%m-%dT%H:%M:%S'),
+                       'entries': [], 'archives': []})
+        j.save()
+        return j
+
+    @classmethod
+    def load(cls, path):
+        import json
+        with open(long_path(path), 'r', encoding='utf-8') as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict) or data.get('format') != 'unmicro-restore/1':
+            raise ValueError('not an unmicro restore journal: %s' % path)
+        return cls(os.path.abspath(path), data)
+
+    @property
+    def entries(self):
+        return self.data['entries']
+
+    def save(self):
+        import json
+        tmp = self.path + '.tmp'
+        with open(long_path(tmp), 'w', encoding='utf-8') as fh:
+            json.dump(self.data, fh, indent=1, ensure_ascii=False)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(long_path(tmp), long_path(self.path))
+        self._dirty = 0
+
+    def note(self, entry):
+        self.entries.append(entry)
+        self._dirty += 1
+        if self._dirty >= 25:
+            self.save()
+
+    def place(self, enc_path, tmp, label=None):
+        """Move the finished, verified tmp into the encrypted file's old
+        name. Returns the entry recorded."""
+        enc_path = os.path.abspath(enc_path)
+        target = in_place_target(enc_path)
+        _fsync_path(tmp)
+        digest = _sha256_file(tmp)
+        size = os.path.getsize(long_path(tmp))
+        st = os.stat(long_path(enc_path))
+        status = 'restored'
+        dest = target
+        if os.path.lexists(long_path(target)):
+            same = (os.path.isfile(long_path(target)) and os.path.getsize(long_path(target)) == size
+                    and _sha256_file(target) == digest)
+            if same:
+                _remove_quietly(tmp)
+                status = 'already-there'
+            else:
+                status = 'renamed'
+                dest = None
+        else:
+            try:
+                _place_new(tmp, target)
+            except FileExistsError:
+                status = 'renamed'
+                dest = None
+        if dest is None:
+            stem, ext = os.path.splitext(target)
+            while True:
+                dest = unique_path(stem + ' (restored)' + ext)
+                try:
+                    _place_new(tmp, dest)
+                    break
+                except FileExistsError:
+                    continue
+        entry = {'encrypted': enc_path, 'encrypted_size': st.st_size, 'encrypted_mtime_ns': st.st_mtime_ns,
+                 'restored': dest, 'restored_size': size, 'restored_sha256': digest, 'status': status,
+                 'type': label, 'archive': None, 'deleted': False}
+        self.note(entry)
+        return entry
+
+    def counts(self):
+        c = collections.Counter(e['status'] for e in self.entries)
+        return c
+
+def archive_member_name(enc_path):
+    """The encrypted file's full path as a folder path inside the zip
+    (C:\\Users\\a\\x.jpg.crpyted -> C/Users/a/x.jpg.crpyted), so every
+    member is unique and says where it came from."""
+    p = os.path.abspath(enc_path)
+    drive, rest = os.path.splitdrive(p)
+    drive = drive.replace(':', '').replace('\\', '').replace('/', '')
+    parts = [x for x in re.split(r'[\\/]+', rest) if x]
+    return '/'.join(([drive] if drive else []) + parts)
+
+def archive_encrypted(journal, archive_dir=None, say=print):
+    """Move the encrypted copies of restored files into verified zip(s).
+    Returns (deleted, kept, zips, problems). Nothing is deleted unless its
+    zip was written, read back and every member hash-checked."""
+    import zipfile
+    archive_dir = os.path.abspath(archive_dir or os.path.dirname(journal.path))
+    os.makedirs(long_path(archive_dir), exist_ok=True)
+    problems = []
+    todo = []
+    for e in journal.entries:
+        if e.get('status') not in RESTORED_STATUSES or e.get('deleted'):
+            continue
+        enc, rest = e['encrypted'], e['restored']
+        if not os.path.isfile(long_path(enc)):
+            problems.append((enc, 'the encrypted copy is no longer there'))
+            continue
+        if not rest or not os.path.isfile(long_path(rest)):
+            problems.append((enc, 'its restored copy is missing (%s), so the encrypted copy is kept' % rest))
+            continue
+        if os.path.getsize(long_path(rest)) != e['restored_size'] or _sha256_file(rest) != e['restored_sha256']:
+            # Edited and saved since: it opened, which is the point, but say so.
+            e['restored_changed'] = True
+        todo.append(e)
+    if not todo:
+        return (0, 0, [], problems)
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    zips = []
+    deleted = kept = 0
+    part = 0
+    while todo:
+        budget = _free_bytes(archive_dir) - ARCHIVE_SPACE_MARGIN
+        batch, used = [], 0
+        for e in todo:
+            n = os.path.getsize(long_path(e['encrypted']))
+            if used + n > budget:
+                continue
+            batch.append(e)
+            used += n
+        if not batch:
+            need = min(os.path.getsize(long_path(e['encrypted'])) for e in todo)
+            problems.append((archive_dir, 'not enough free space for the zip: %s free, %s needed for the next file. '
+                             'Free some space or choose another folder with --archive-to' % (human_bytes(max(0, budget)), human_bytes(need))))
+            break
+        part += 1
+        name = '%s%s%s.zip' % (ARCHIVE_PREFIX, stamp, '' if (part == 1 and len(batch) == len(todo)) else '-part%02d' % part)
+        zpath = unique_path(os.path.join(archive_dir, name))
+        ztmp = zpath + '.part'
+        added = {}
+        manifest = []
+        try:
+            with zipfile.ZipFile(long_path(ztmp), 'w', zipfile.ZIP_STORED, allowZip64=True) as z:
+                for e in batch:
+                    enc = e['encrypted']
+                    arc = archive_member_name(enc)
+                    st = os.stat(long_path(enc))
+                    h = hashlib.sha256()
+                    info = zipfile.ZipInfo(arc, date_time=time.localtime(st.st_mtime)[:6] if st.st_mtime >= 315532800 else (1980, 1, 1, 0, 0, 0))
+                    info.compress_type = zipfile.ZIP_STORED
+                    with open(long_path(enc), 'rb') as src, z.open(info, 'w', force_zip64=True) as dst:
+                        while True:
+                            b = src.read(1 << 20)
+                            if not b:
+                                break
+                            h.update(b)
+                            dst.write(b)
+                    added[enc] = (arc, h.hexdigest(), st.st_size, st.st_mtime_ns)
+                    manifest.append({'path': enc, 'member': arc, 'size': st.st_size, 'sha256': h.hexdigest(), 'restored': e['restored']})
+                import json
+                z.writestr(ARCHIVE_MANIFEST, json.dumps({'format': 'unmicro-archive/1', 'journal': journal.path, 'files': manifest}, indent=1, ensure_ascii=False))
+            _fsync_path(ztmp)
+            os.replace(long_path(ztmp), long_path(zpath))
+        except (OSError, zipfile.BadZipFile, ValueError) as ex:
+            _remove_quietly(ztmp)
+            problems.append((archive_dir, 'could not write the zip: %s. Nothing was deleted' % ex))
+            break
+        # Read it back: the zip's own CRCs, then each member's SHA-256
+        # against what was read from the encrypted file as it went in.
+        bad = None
+        try:
+            with zipfile.ZipFile(long_path(zpath), 'r') as z:
+                if z.testzip() is not None:
+                    bad = 'a member failed its CRC check'
+                for enc, (arc, digest, size, _) in added.items():
+                    if bad:
+                        break
+                    info = z.getinfo(arc)
+                    h = hashlib.sha256()
+                    with z.open(info) as fh:
+                        while True:
+                            b = fh.read(1 << 20)
+                            if not b:
+                                break
+                            h.update(b)
+                    if info.file_size != size or h.hexdigest() != digest:
+                        bad = 'member %s does not match the file it was made from' % arc
+        except (OSError, zipfile.BadZipFile, KeyError) as ex:
+            bad = str(ex)
+        if bad:
+            problems.append((zpath, 'the zip did not verify (%s). Nothing was deleted; the zip is left for inspection' % bad))
+            break
+        zips.append(zpath)
+        journal.data['archives'].append({'zip': zpath, 'files': len(added), 'bytes': used, 'created': time.strftime('%Y-%m-%dT%H:%M:%S')})
+        for e in batch:
+            enc = e['encrypted']
+            arc, digest, size, mtime_ns = added[enc]
+            e['archive'] = zpath
+            e['archive_member'] = arc
+            e['encrypted_sha256'] = digest
+            try:
+                st = os.stat(long_path(enc))
+            except OSError:
+                kept += 1
+                continue
+            if (st.st_size, st.st_mtime_ns) != (size, mtime_ns):
+                problems.append((enc, 'changed after it was zipped, so it was kept'))
+                kept += 1
+                continue
+            try:
+                os.remove(long_path(enc))
+            except OSError as ex:
+                problems.append((enc, 'could not be deleted (%s); it is in the zip as well' % ex))
+                kept += 1
+                continue
+            e['deleted'] = True
+            deleted += 1
+        journal.save()
+        done = set(id(e) for e in batch)
+        todo = [e for e in todo if id(e) not in done]
+    journal.save()
+    return (deleted, kept, zips, problems)
+
+def run_archive(journal_path, archive_dir=None, quiet=False):
+    """--archive-encrypted: the archive step on its own. Returns an exit code."""
+    try:
+        journal = RestoreJournal.load(journal_path)
+    except (OSError, ValueError) as e:
+        print('Could not read the restore journal: %s' % e)
+        return 1
+    n = sum(1 for e in journal.entries if e.get('status') in RESTORED_STATUSES and not e.get('deleted'))
+    if not n:
+        print('Every encrypted copy in this journal has already been archived (or none was restored).')
+        return 0
+    print('Moving %s encrypted file(s) into a zip in %s.' % (fmt_count(n), os.path.abspath(archive_dir or os.path.dirname(journal.path))))
+    print('Each one is deleted only after the zip has been read back and checked.')
+    deleted, kept, zips, problems = archive_encrypted(journal, archive_dir)
+    for z in zips:
+        print('  Zip: %s' % z)
+    print('Encrypted copies moved into the zip: %s' % fmt_count(deleted))
+    if kept:
+        print('Encrypted copies left where they were: %s (see below)' % fmt_count(kept))
+    for p, why in problems:
+        print('  NOTE: %s: %s' % (p, why))
+    changed = sum(1 for e in journal.entries if e.get('restored_changed'))
+    if changed:
+        print('%s restored file(s) were edited since they were restored; their encrypted copies are in the zip too.' % fmt_count(changed))
+    print('Journal: %s' % journal.path)
+    return 0 if deleted and not problems else (3 if problems else 0)
 
 # ---------------------------------------------------------------------------
 # Interactive setup. Run with no arguments on a terminal, the tool asks what
@@ -5193,7 +5642,7 @@ def ui_new_state():
     return {'where': 'machine', 'paths': [], 'level': 'standard', 'keys': [], 'wordlist': None, 'scavenge': [],
             'model': False, 'structural': False, 'deep': False, 'gpu': False, 'checkpoint': None,
             'workers': None, 'flat': False, 'overwrite': False, 'keep_unverified': False, 'strict': False,
-            'no_fix_ext': False, 'identify': False, 'out': None}
+            'no_fix_ext': False, 'identify': False, 'in_place': False, 'out': None}
 
 def ui_build_argv(st):
     """The argument list main() would take for the answers in st."""
@@ -5244,7 +5693,9 @@ def ui_build_argv(st):
             a.append(flag)
     if st['identify']:
         a.append('--identify')
-    elif st['out'] and st['out'] != DEFAULT_OUT_DIR:
+    elif st.get('in_place'):
+        a.append('--in-place')
+    if not st['identify'] and st['out'] and st['out'] != DEFAULT_OUT_DIR:
         a += ['--out', st['out']]
     return a
 
@@ -5404,10 +5855,11 @@ OUTPUT_OPTIONS = [('Only find the key, write nothing', ''),
                   ('Overwrite files that already exist', ''),
                   ('Also write files that failed verification', 'marked .UNVERIFIED'),
                   ('Never write anything that failed verification', ''),
-                  ('Do not correct swapped file extensions', '')]
+                  ('Do not correct swapped file extensions', ''),
+                  ('Put restored files back where they were', 'keeps the encrypted copies; asks before zipping them')]
 
 def ui_step_options(st):
-    picked = [n for n, key in ((1, 'identify'), (2, 'flat'), (3, 'overwrite'), (4, 'keep_unverified'), (5, 'strict'), (6, 'no_fix_ext')) if st[key]]
+    picked = [n for n, key in ((1, 'identify'), (2, 'flat'), (3, 'overwrite'), (4, 'keep_unverified'), (5, 'strict'), (6, 'no_fix_ext'), (7, 'in_place')) if st[key]]
     while True:
         chosen = ui_choose_many('Output options (optional). Pick any that apply, or press Enter to keep the defaults.', OUTPUT_OPTIONS, picked,
                                 'The defaults are safe: files are recovered into a new folder, mirrored paths, and extension mix-ups are repaired.')
@@ -5415,12 +5867,19 @@ def ui_step_options(st):
             print('Options 4 and 5 contradict each other. Pick one.')
             picked = chosen
             continue
+        if 7 in chosen and (1 in chosen or 3 in chosen):
+            print('Option 7 restores files and never overwrites anything, so it cannot go with 1 or 3.')
+            picked = chosen
+            continue
         break
-    for n, key in ((1, 'identify'), (2, 'flat'), (3, 'overwrite'), (4, 'keep_unverified'), (5, 'strict'), (6, 'no_fix_ext')):
+    for n, key in ((1, 'identify'), (2, 'flat'), (3, 'overwrite'), (4, 'keep_unverified'), (5, 'strict'), (6, 'no_fix_ext'), (7, 'in_place')):
         st[key] = n in chosen
 
 def ui_step_out(st):
     if st['identify']:
+        return
+    if st.get('in_place'):
+        st['out'] = ui_ask_text('Folder for the restore journal, the zip of encrypted copies, and any file that could not be checked', st['out'] or DEFAULT_OUT_DIR)
         return
     st['out'] = ui_ask_text('Folder to save recovered files into', st['out'] or DEFAULT_OUT_DIR)
 

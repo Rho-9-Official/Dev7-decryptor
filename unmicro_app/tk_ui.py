@@ -445,7 +445,7 @@ def run_gui():
         return v
     for n in ('source', 'file_list', 'license', 'wordlist', 'level', 'charset', 'dumb_mode', 'out', 'checkpoint', 'verify', 'engine', 'python', 'max_files', 'max_candidates'):
         var(n)
-    for n in ('recursive', 'no_prune', 'remember_license', 'dumb', 'gpu', 'checkpoint_on', 'pure_python', 'identify', 'flat', 'overwrite', 'fix_ext', 'force'):
+    for n in ('recursive', 'no_prune', 'remember_license', 'dumb', 'gpu', 'checkpoint_on', 'pure_python', 'identify', 'in_place', 'flat', 'overwrite', 'fix_ext', 'force'):
         var(n, tk.BooleanVar)
     for n in ('workers', 'max_passes', 'seen_cap'):
         var(n, tk.IntVar)
@@ -984,6 +984,7 @@ def run_gui():
     c = card(P, 'Save recovered files to')
     path_row(c, V['out'], 'dir', None, note='A new folder is best. Your encrypted files are never changed, renamed or deleted; recovered copies go here.')
     Toggle(c, V['identify'], 'Only find the key, write nothing', 'A key check: reports which key opens which files and saves nothing (--identify).', command=lambda: refresh_review()).pack(fill='x', pady=(4, 0))
+    Toggle(c, V['in_place'], 'Restore files to where they were', 'Each checked file goes back to its old folder and name, next to its encrypted copy. Nothing is overwritten. When the run ends you are asked whether the files work; only then are the encrypted copies moved into a zip (checked before any is deleted). The output folder keeps the journal, the zip and any file that could not be checked.', command=lambda: refresh_review()).pack(fill='x', pady=(8, 0))
     c = card(P, 'Layout')
     Toggle(c, V['flat'], 'Put everything in one folder', 'Off: recovered files mirror their original folders, so same-named files never collide.', command=lambda: refresh_review()).pack(fill='x', pady=(0, 12))
     Toggle(c, V['overwrite'], 'Overwrite files that already exist', 'Off: a name collision gets a numeric suffix instead.', command=lambda: refresh_review()).pack(fill='x', pady=(0, 12))
@@ -1471,6 +1472,8 @@ def run_gui():
             counts_l.configure(text='   '.join('%s: %s' % (k.split(' (')[0], fmt_count(v)) for k, v in state['counts'].items()))
         elif kind == 'gatetime':
             state['gate_when'] = d['when']
+        elif kind == 'journal':
+            state['journal'] = d['path']
 
     def update_progress(d):
         name = d['name']
@@ -1515,6 +1518,13 @@ def run_gui():
                                           wraplength=580).pack(anchor='w'),
                          [('Stop here', False, 'ghost'), ('Keep going', True, 'primary')])
             gui_note('length %d: %s' % (L, 'keep going' if yes else 'stop here'))
+            job.send('y\n' if yes else 'n\n')
+        elif kind == 'archive':
+            log_write(tail)
+            state['buf']['out'] = ''
+            yes = dialog('Do the restored files work?', lambda f, s: lbl(f, 'Open a few of the restored files now (photos, documents, anything important) and check they look right.\n\nIf they do, unmicro moves the encrypted copies into a zip in the output folder. The zip is read back and every file in it checked before any encrypted copy is deleted. If you are not sure yet, choose Not yet: nothing is moved, and you can do this later with the --archive-encrypted command shown in the log.', wraplength=580).pack(anchor='w'),
+                         [('Not yet', False, 'ghost'), ('They work: zip the encrypted copies', True, 'primary')])
+            gui_note('encrypted copies: %s' % ('moving them into a checked zip' if yes else 'left where they are for now'))
             job.send('y\n' if yes else 'n\n')
         elif kind == 'close':
             state['buf']['out'] = ''

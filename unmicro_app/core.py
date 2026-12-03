@@ -521,9 +521,12 @@ def build_args(cfg, file_list_path=None):
         a.append('--identify')
     elif cfg.get('out'):
         a += ['--out', cfg['out']]
+    in_place = cfg.get('in_place') and not cfg.get('identify')
+    if in_place:
+        a.append('--in-place')
     if cfg.get('flat'):
         a.append('--flat')
-    if cfg.get('overwrite'):
+    if cfg.get('overwrite') and not in_place:
         a.append('--overwrite')
     verify = cfg.get('verify', 'normal')
     if verify == 'strict':
@@ -627,6 +630,8 @@ RE_BRUTE_LEN = re.compile(r'structural brute len=(\d+)')
 PROMPT_PAUSE = 'Choose [1]: '
 PROMPT_CLOSE = 'Press Enter to close this window.'
 PROMPT_LICENSE = 'License key: '
+PROMPT_ARCHIVE = 'Move the encrypted copies into a zip now? [y/N] '
+RE_JOURNAL = re.compile(r'^Restore journal: (.+)$')
 
 
 def parse_line(line):
@@ -659,6 +664,9 @@ def parse_line(line):
     m = RE_GATE_TEXT.match(s)
     if m:
         return ('gatetime', {'when': m.group(1)})
+    m = RE_JOURNAL.match(s)
+    if m:
+        return ('journal', {'path': m.group(1)})
     return ('text', {'text': s})
 
 
@@ -703,6 +711,8 @@ def classify_prompt(tail):
         return ('close', None)
     if tail.endswith(PROMPT_LICENSE):
         return ('license', None)
+    if tail.endswith(PROMPT_ARCHIVE):
+        return ('archive', None)
     return None
 
 
@@ -1533,7 +1543,7 @@ DEFAULTS = {
     'level': 'standard', 'dumb': False, 'charset': 'turkish', 'dumb_mode': 'ask',
     'workers': 0, 'gpu': False, 'max_passes': 8, 'max_candidates': '', 'checkpoint_on': True, 'checkpoint': '',
     'seen_cap': 1000000, 'pure_python': False,
-    'out': '', 'identify': False, 'flat': False, 'overwrite': False, 'verify': 'normal', 'fix_ext': True, 'force': False,
+    'out': '', 'identify': False, 'in_place': False, 'flat': False, 'overwrite': False, 'verify': 'normal', 'fix_ext': True, 'force': False,
     'engine': '', 'python': '', 'ui': '',
     'limits': {'max_temp': 95, 'max_ram': 92, 'min_disk_gb': 2, 'min_battery': 15},
     'measured': {}, 'keydata': {},

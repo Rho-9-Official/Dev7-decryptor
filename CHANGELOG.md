@@ -5,6 +5,18 @@ All notable changes to unmicro, the Dev7 / Micro (`.cryptedmicro`) decryptor.
 ## Unreleased (5.2.0)
 
 ### Added
+- **Restore in place (`--in-place`, and a toggle in both windows and the text
+  menu).** Verified files go back to their old folder and name next to their
+  encrypted copies, through a hidden working file in the same folder and a
+  move that never replaces an existing file (same contents: counted as
+  restored; different: saved as `name (restored).ext`). Free space is checked
+  first, falling back to `--out`. A journal records every file. When the run
+  ends the person is asked whether the files work; only on yes are the
+  encrypted copies moved into a stored zip with a manifest, which is read back
+  and hash-checked member by member before any encrypted copy is deleted (and
+  only if unchanged since zipping; split into parts when space is short).
+  `--archive-encrypted JOURNAL` (no license needed) and `--archive-to DIR`
+  do that step later. `--yes` never answers it.
 - **`.crpyted` (FLDATAV1) files open.** The OctopusWarrior builds of the bot
   (late November 2026) write `<name>.crpyted` (sic) as
   `"FLDATAV1" | iv | ciphertext | tag`, key = PBKDF2-HMAC-SHA512 at 150,000

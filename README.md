@@ -419,8 +419,11 @@ Settings live in `%APPDATA%\unmicro-gui` on Windows,
 
 ## What it will and will not do to your files
 
-* Your encrypted files are **never modified, renamed or deleted**. They are
-  opened read only. Recovered files are written somewhere else entirely.
+* Your encrypted files are **never modified, renamed or deleted** during a
+  search or a recovery. They are opened read only. Recovered files are written
+  somewhere else entirely, unless you choose `--in-place` (below), and even
+  then the encrypted copies are only moved into a checked zip after you say
+  the restored files work.
 * Recovered files mirror their original directory layout under `--out`, so a
   whole machine sweep does not collapse thousands of files into one folder
   and clobber same named files. `--flat` overrides this.
@@ -435,6 +438,35 @@ Settings live in `%APPDATA%\unmicro-gui` on Windows,
   `.cryptedmicro` file.
 
 ---
+
+### Restoring files where they were (`--in-place`, 5.2)
+
+With `--in-place` (or "Restore files to where they were" in the window), each
+file that unlocks and verifies goes back to its old folder and name, next to
+its encrypted copy:
+
+1. The file is written to a hidden working file in the same folder, checked,
+   then moved into the old name in one step. **Nothing is overwritten:** if a
+   file with the same contents is already there it counts as restored; if a
+   different file has the name, it is left alone and the restored copy is
+   saved as `name (restored).ext`.
+2. Files that cannot be verified are not put back; they go to the `--out`
+   folder as before.
+3. Free space is checked first. If a drive cannot hold the restored copies
+   next to the encrypted ones, the run restores into `--out` instead.
+4. A restore journal (`unmicro-restore-<time>.json` in the `--out` folder)
+   lists every file: where it went, its size and SHA-256.
+5. At the end you are asked to open a few restored files. Only if you answer
+   yes are the encrypted copies moved into a zip (`unmicro-encrypted-originals-
+   <time>.zip`, uncompressed, with a manifest of their full paths). The zip is
+   written in full, read back and every member's SHA-256 compared with the
+   file it came from; only then is each encrypted copy deleted, and only if it
+   has not changed since it was zipped. A copy whose restored file has gone
+   missing is kept. Low on space, it zips and checks in parts.
+6. Not sure yet? Answer no. Nothing is moved, and later:
+   `unmicro --archive-encrypted unmicro-restore-<time>.json`
+   (`--archive-to D:\somewhere` for the zip). `--yes` never answers this
+   question for you.
 
 ## What "verified" means
 
