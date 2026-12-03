@@ -2322,29 +2322,155 @@ def get_model():
         MODEL = KeyModel()
     return MODEL
 
+# The bot's own command text, wherever it survives in a dump: the Discord
+# message JSON ("content":"!micro KEY"), the command string, its log line.
+# Its argument is the key, so these are tried before anything else. The
+# argument runs to a quote, backslash or control byte; bytes 0x80 and up are
+# kept for UTF-8 (network buffers) or Latin-1 (Java's compact strings).
+_SCAV_CMD8 = re.compile(b'!(?:un)?micro[ \\t]+([\\x20\\x21\\x23-\\x5b\\x5d-\\x7e\\x80-\\xff]{1,96})')
+_SCAV_CMD16 = re.compile(b'!\\x00(?:u\\x00n\\x00)?m\\x00i\\x00c\\x00r\\x00o\\x00(?:[ \\t]\\x00)+((?:[\\x20\\x21\\x23-\\x5b\\x5d-\\x7e\\xa0-\\xff]\\x00|[\\x00-\\xff][\\x01-\\x24]){1,96})')
+
+def _scav_decode8(raw):
+    try:
+        return raw.decode('utf-8')
+    except UnicodeDecodeError:
+        return raw.decode('latin-1')
+
+def _scav_wordlike(text):
+    """Non-ASCII text from a dump is only a candidate when every non-ASCII
+    character is a Latin letter: random binary decodes to anything, and on
+    the GCM files each candidate costs a full key stretch."""
+    import unicodedata
+    for ch in text:
+        o = ord(ch)
+        if o < 0x80:
+            if o < 0x20 or o == 0x7f:
+                return False
+        elif o > 0x24f or not unicodedata.category(ch).startswith('L'):
+            return False
+    return True
+
+def _scav_map(path):
+    """The file's bytes for re: a read-only memory map, so a pagefile or
+    hibernation file of many gigabytes is not read into memory."""
+    import mmap
+    fh = open(long_path(path), 'rb')
+    try:
+        if os.fstat(fh.fileno()).st_size == 0:
+            fh.close()
+            return (None, b'')
+        return (fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ))
+    except (OSError, ValueError):
+        data = fh.read()
+        fh.close()
+        return (None, data)
+
+def scavenge_command_keys(paths):
+    """Keys typed after !micro / !unmicro anywhere in the dumps, in the
+    order found. Each argument is given whole, and its first word."""
+    out = []
+    for path in paths:
+        try:
+            fh, data = _scav_map(path)
+        except OSError:
+            continue
+        try:
+            found = [_scav_decode8(m.group(1)) for m in _SCAV_CMD8.finditer(data)]
+            for m in _SCAV_CMD16.finditer(data):
+                raw = m.group(1)
+                try:
+                    found.append(raw.decode('utf-16le'))
+                except UnicodeDecodeError:
+                    continue
+        finally:
+            if hasattr(data, 'close'):
+                data.close()
+            if fh is not None:
+                fh.close()
+        for arg in found:
+            arg = arg.strip()
+            for cand in (arg, arg.split()[0] if arg else ''):
+                if cand and cand not in out and _scav_wordlike(cand):
+                    out.append(cand)
+    return out
+
 def iter_scavenged(paths, min_len=4, max_len=48):
     seen = BoundedSeen()
     ascii_run = re.compile(b'[\\x20-\\x7e]{%d,}' % min_len)
-    utf16_run = re.compile(b'(?:[\\x20-\\x7e]\\x00){%d,}' % min_len)
+    mixed_run = re.compile(b'[\\x20-\\x7e\\x80-\\xff]{%d,}' % min_len)
+    has_high = re.compile(b'[\\x80-\\xff]')
+    utf16_run = re.compile(b'(?:[\\x20-\\x7e]\\x00|[\\xa0-\\xff]\\x00|[\\x00-\\xff][\\x01-\\x02]){%d,}' % min_len)
 
-    def emit(text):
+    def keep(tok, checked):
+        if checked:
+            return True
+        # Non-ASCII from a dump must look like a typed word: letters (up to
+        # Latin Extended-A, which has the Turkish ones), digits and - _ .
+        # only, at least half of it ASCII with two ASCII letters, so binary
+        # that happens to decode stays out.
+        if not _scav_wordlike(tok):
+            return False
+        n_ascii = n_alpha = 0
+        for ch in tok:
+            o = ord(ch)
+            if o < 0x80:
+                n_ascii += 1
+                if ch.isalpha():
+                    n_alpha += 1
+                elif not (ch.isdigit() or ch in '-_.'):
+                    return False
+            elif o > 0x17f:
+                return False
+        if 2 * n_ascii < len(tok) or n_alpha < 2:
+            return False
+        # Typed words keep one case (sifre, SIFRE, Sifre); decoded noise
+        # mixes them at random.
+        letters = [ch for ch in tok if ch.isalpha()]
+        if len(letters) < 3:
+            return False
+        rest = letters[1:]
+        return all(ch.islower() for ch in rest) or all(ch.isupper() for ch in letters)
+
+    def emit(text, checked=True):
+        text = text.strip()
+        # A short run with spaces may be the whole key ('gizli anahtar').
+        if min_len <= len(text) <= max_len and ' ' in text and text not in seen and keep(text, checked):
+            seen.add(text)
+            yield text
         for tok in re.split('\\s+', text):
-            if min_len <= len(tok) <= max_len and tok not in seen:
+            if min_len <= len(tok) <= max_len and tok not in seen and keep(tok, checked):
                 seen.add(tok)
                 yield tok
+    for key in scavenge_command_keys(paths):
+        if key not in seen:
+            seen.add(key)
+            yield key
     for path in paths:
         try:
-            with open(long_path(path), 'rb') as fh:
-                data = fh.read()
+            fh, data = _scav_map(path)
         except OSError:
             continue
-        for m in ascii_run.finditer(data):
-            yield from emit(m.group().decode('ascii', 'ignore'))
-        for m in utf16_run.finditer(data):
-            try:
-                yield from emit(m.group().decode('utf-16le'))
-            except Exception:
-                continue
+        try:
+            for m in ascii_run.finditer(data):
+                yield from emit(m.group().decode('ascii', 'ignore'))
+            for m in mixed_run.finditer(data):
+                raw = m.group()
+                if has_high.search(raw):
+                    # Bytes that are not UTF-8 split the run, so a word next
+                    # to binary still comes through.
+                    for part in raw.decode('utf-8', 'replace').split('\ufffd'):
+                        if len(part) >= min_len:
+                            yield from emit(part, checked=False)
+            for m in utf16_run.finditer(data):
+                try:
+                    yield from emit(m.group().decode('utf-16le'), checked=False)
+                except UnicodeDecodeError:
+                    continue
+        finally:
+            if hasattr(data, 'close'):
+                data.close()
+            if fh is not None:
+                fh.close()
 
 def build_plan(brute=False, deep=False, dumb=False, extra=None, wordlist=None, scavenged=None, dumb_min_len=1, dumb_max_len=None, dumb_charset='turkish'):
     plan = []

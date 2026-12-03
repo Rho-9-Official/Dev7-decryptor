@@ -5,6 +5,17 @@ All notable changes to unmicro, the Dev7 / Micro (`.cryptedmicro`) decryptor.
 ## Unreleased (5.2.0)
 
 ### Added
+- **`--scavenge` finds the `!micro` key in a dump of the bot first.** In the
+  lab the OctopusWarrior bot's memory still held the Discord message
+  (`"content":"!micro <key>"`), the command and the bare key after the files
+  were encrypted. The argument of every `!micro` / `!unmicro` found in a dump
+  (ASCII, UTF-8, Java's Latin-1 compact strings, UTF-16) is now tried before
+  any other scavenged string, whole and as its first word; before, the JSON
+  copy came out glued to the next field. Short runs with spaces are tried
+  whole (`gizli anahtar`), non-ASCII words (Turkish letters, in UTF-8 or
+  UTF-16) are picked up, with filters that keep decoded binary out (about
+  20 extra candidates per MB of random data). Dumps are read through a
+  memory map, so a pagefile or hibernation file no longer has to fit in RAM.
 - **Restore in place (`--in-place`, and a toggle in both windows and the text
   menu).** Verified files go back to their old folder and name next to their
   encrypted copies, through a hidden working file in the same folder and a
