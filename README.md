@@ -8,7 +8,7 @@ https://throne.com/rho-9-official
 # unmicro
 
 Free decryptor for files encrypted by the **Dev7 / Micro** ransomware family,
-the ones renamed to `.cryptedmicro`.
+the ones renamed to `.cryptedmicro`, and the newer builds' `.crpyted` (sic).
 
 > **Warning: 5.0 is experimental and may contain bugs.** It is the first
 > release as one program (the window with the engine built in).
@@ -419,8 +419,11 @@ Settings live in `%APPDATA%\unmicro-gui` on Windows,
 
 ## What it will and will not do to your files
 
-* Your encrypted files are **never modified, renamed or deleted**. They are
-  opened read only. Recovered files are written somewhere else entirely.
+* Your encrypted files are **never modified, renamed or deleted** during a
+  search or a recovery. They are opened read only. Recovered files are written
+  somewhere else entirely, unless you choose `--in-place` (below), and even
+  then the encrypted copies are only moved into a checked zip after you say
+  the restored files work.
 * Recovered files mirror their original directory layout under `--out`, so a
   whole machine sweep does not collapse thousands of files into one folder
   and clobber same named files. `--flat` overrides this.
@@ -435,6 +438,35 @@ Settings live in `%APPDATA%\unmicro-gui` on Windows,
   `.cryptedmicro` file.
 
 ---
+
+### Restoring files where they were (`--in-place`, 5.2)
+
+With `--in-place` (or "Restore files to where they were" in the window), each
+file that unlocks and verifies goes back to its old folder and name, next to
+its encrypted copy:
+
+1. The file is written to a hidden working file in the same folder, checked,
+   then moved into the old name in one step. **Nothing is overwritten:** if a
+   file with the same contents is already there it counts as restored; if a
+   different file has the name, it is left alone and the restored copy is
+   saved as `name (restored).ext`.
+2. Files that cannot be verified are not put back; they go to the `--out`
+   folder as before.
+3. Free space is checked first. If a drive cannot hold the restored copies
+   next to the encrypted ones, the run restores into `--out` instead.
+4. A restore journal (`unmicro-restore-<time>.json` in the `--out` folder)
+   lists every file: where it went, its size and SHA-256.
+5. At the end you are asked to open a few restored files. Only if you answer
+   yes are the encrypted copies moved into a zip (`unmicro-encrypted-originals-
+   <time>.zip`, uncompressed, with a manifest of their full paths). The zip is
+   written in full, read back and every member's SHA-256 compared with the
+   file it came from; only then is each encrypted copy deleted, and only if it
+   has not changed since it was zipped. A copy whose restored file has gone
+   missing is kept. Low on space, it zips and checks in parts.
+6. Not sure yet? Answer no. Nothing is moved, and later:
+   `unmicro --archive-encrypted unmicro-restore-<time>.json`
+   (`--archive-to D:\somewhere` for the zip). `--yes` never answers this
+   question for you.
 
 ## What "verified" means
 
@@ -581,6 +613,69 @@ wordlist, recovered keys, scavenged strings) as ECB and then as GCM, before
 any open-ended search starts. Whatever is still closed then goes through the
 ECB search, and anything that does not open as ECB, or that a GCM key from
 the same machine opens, is treated as GCM.
+
+### MICRO_V2 (5.2)
+
+Builds of the bot seen from November 2026 tag each file and use a heavier
+key stretch:
+
+```
+file       = "MICRO_V2" | salt(16) | iv(12) | ciphertext | tag(16)
+key        = PBKDF2-HMAC-SHA512(keyString as UTF-8, salt XOR mask, 750000 rounds, 32 bytes)
+mask       = 7e9a1f4cd3568b2e1144f039ac6705be   (a constant of the bot)
+cipher     = AES/GCM/NoPadding, 128-bit tag
+```
+
+A MICRO_V2 file is the original length plus 52 bytes. The tag says what it
+is, so it goes to the GCM search at any length and is never tried as ECB.
+Everything above about GCM files applies; only the key stretch differs, and
+both formats can be mixed in one folder. The recovered keys work on these too.
+Before 5.2, unmicro read the salt from the first byte of these files, so no
+key, even the right one, could open them.
+
+### FLDATAV1 / `.crpyted` (5.2)
+
+The OctopusWarrior builds of the bot (late November 2026) rename files to
+`<name>.crpyted` (spelled that way) and change the layout again:
+
+```
+file       = "FLDATAV1" | iv(12) | ciphertext | tag(16)
+key        = PBKDF2-HMAC-SHA512(keyString as UTF-8, salt, 150000 rounds, 32 bytes)
+salt       = a37fc2915ed804bb62f31a873dc5490ef72c6b38a19d5074   (fixed in the build, not in the file)
+cipher     = AES/GCM/NoPadding, 128-bit tag
+```
+
+A `.crpyted` file is the original length plus 36 bytes. unmicro finds both
+extensions, and the tag sends these files to the GCM search at any length.
+Because the salt is the same for every file of the build, one key stretch
+tests a guess against all of them, and at 150,000 rounds a guess costs about
+a fifth of a MICRO_V2 guess. If a later build carries a different salt, give
+it with `--fldata-salt HEX`.
+
+### Brute force on the GCM files (`--gcm-brute`, 5.2)
+
+`--gcm-brute` adds every string from `--min-len` (default 1) to `--max-len`
+(default 7) characters over `--charset` to the GCM search, after the other
+methods. Each guess is checked against one probe file, since a single
+`!micro` run uses one key for every file. With `--checkpoint FILE` the position
+is saved (to `FILE.gcm`) every 30 seconds and on Ctrl+C, and the same search
+picks up where it stopped, without repeating the tiers before it.
+
+Every guess costs a full key stretch, so this is only practical for short
+keys. Measured on an RTX 3060 with `--gpu` (MICRO_V2, 2 MB probe):
+
+| Alphabet (`--charset`) | Size | up to 4 | up to 5 | up to 6 | up to 7 |
+|---|---|---|---|---|---|
+| observed | 61 | 6 hours | 14 days | 2.4 years | 147 years |
+| turkish (default) | 67 | 8 hours | 23 days | 4.2 years | 283 years |
+| full | 77 | 14 hours | 46 days | 9.7 years | 747 years |
+
+That is about 690 keys a second end to end (the GPU kernel alone does about
+720, around 1 billion SHA-512 compressions a second, near the card's raw
+SHA-512 rate). The older GCM format (SHA-256, 600,000 rounds) is about 2,400
+keys a second. The GPU stretches the next part of each batch while the CPU
+checks the tags of the last, so the tag checks cost almost nothing. The time for each length is printed
+as the search reaches it, from the speed measured on this machine.
 
 ---
 

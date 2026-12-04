@@ -445,7 +445,7 @@ def run_gui():
         return v
     for n in ('source', 'file_list', 'license', 'wordlist', 'level', 'charset', 'dumb_mode', 'out', 'checkpoint', 'verify', 'engine', 'python', 'max_files', 'max_candidates'):
         var(n)
-    for n in ('recursive', 'no_prune', 'remember_license', 'dumb', 'gpu', 'checkpoint_on', 'pure_python', 'identify', 'flat', 'overwrite', 'fix_ext', 'force'):
+    for n in ('recursive', 'no_prune', 'remember_license', 'dumb', 'gpu', 'checkpoint_on', 'pure_python', 'identify', 'in_place', 'flat', 'overwrite', 'fix_ext', 'force'):
         var(n, tk.BooleanVar)
     for n in ('workers', 'max_passes', 'seen_cap'):
         var(n, tk.IntVar)
@@ -588,7 +588,7 @@ def run_gui():
     # ======================= Files =======================
     P = add_page('files', '1  Files')
     page_title(P, 'Encrypted files', 'Step 1 of 5 \u00b7 what to decrypt')
-    c = card(P, 'Where are the encrypted files?', 'files renamed to .cryptedmicro')
+    c = card(P, 'Where are the encrypted files?', 'files renamed to .cryptedmicro or .crpyted')
     files_box = {}
 
     def src_changed():
@@ -601,7 +601,7 @@ def run_gui():
         refresh_review()
     Choice(c, V['source'], [
         ('folders', 'Folders or files I choose', 'Pick one or more folders (subfolders included) or single files. The quickest way when you know where they are.'),
-        ('auto', 'The whole computer', 'Search every drive and user folder for .cryptedmicro files. Slower; use it when you are not sure where they all are.'),
+        ('auto', 'The whole computer', 'Search every drive and user folder for .cryptedmicro and .crpyted files. Slower; use it when you are not sure where they all are.'),
         ('list', 'A list of files', 'A text file with one encrypted file path per line, for example from an earlier run.'),
     ], command=src_changed, columns=3).pack(fill='x')
 
@@ -633,7 +633,7 @@ def run_gui():
             sync_paths()
 
     def add_files():
-        ps = filedialog.askopenfilenames(parent=root, filetypes=[('Encrypted files', '*.cryptedmicro *.CRYPTEDMICRO'), ('All files', '*')])
+        ps = filedialog.askopenfilenames(parent=root, filetypes=[('Encrypted files', '*.cryptedmicro *.CRYPTEDMICRO *.crpyted *.CRPYTED'), ('All files', '*')])
         for p in ps or ():
             p = os.path.normpath(p)
             if p not in lists['paths']:
@@ -754,7 +754,7 @@ def run_gui():
                         done = True
                         break
                     p, size = it
-                    fmt = guess_format(size)
+                    fmt = guess_format(size, p)
                     tot['n'] += 1
                     tot['b'] += size
                     tot['kinds'][fmt] = tot['kinds'].get(fmt, 0) + 1
@@ -852,7 +852,7 @@ def run_gui():
     def add_sc():
         for p in filedialog.askopenfilenames(parent=root) or ():
             p = os.path.normpath(p)
-            if p.lower().endswith(EXT):
+            if p.lower().endswith(EXTS):
                 message('Not an encrypted file', 'That file is encrypted. Memory dumps must be unencrypted; skipping it.', 'danger')
                 continue
             if p not in lists['scavenge']:
@@ -984,6 +984,7 @@ def run_gui():
     c = card(P, 'Save recovered files to')
     path_row(c, V['out'], 'dir', None, note='A new folder is best. Your encrypted files are never changed, renamed or deleted; recovered copies go here.')
     Toggle(c, V['identify'], 'Only find the key, write nothing', 'A key check: reports which key opens which files and saves nothing (--identify).', command=lambda: refresh_review()).pack(fill='x', pady=(4, 0))
+    Toggle(c, V['in_place'], 'Restore files to where they were', 'Each checked file goes back to its old folder and name, next to its encrypted copy. Nothing is overwritten. When the run ends you are asked whether the files work; only then are the encrypted copies moved into a zip (checked before any is deleted). The output folder keeps the journal, the zip and any file that could not be checked.', command=lambda: refresh_review()).pack(fill='x', pady=(8, 0))
     c = card(P, 'Layout')
     Toggle(c, V['flat'], 'Put everything in one folder', 'Off: recovered files mirror their original folders, so same-named files never collide.', command=lambda: refresh_review()).pack(fill='x', pady=(0, 12))
     Toggle(c, V['overwrite'], 'Overwrite files that already exist', 'Off: a name collision gets a numeric suffix instead.', command=lambda: refresh_review()).pack(fill='x', pady=(0, 12))
@@ -1211,7 +1212,7 @@ def run_gui():
               '6.  When you post about this anywhere, use the phrase "Chattering Magpies".'):
         lbl(c, t, wraplength=1000).pack(anchor='w', pady=2)
     c = card(P, 'How to use this window')
-    for t in ('Files: choose where the .cryptedmicro files are, or search the whole computer. "Find files" previews them; nothing is changed.',
+    for t in ('Files: choose where the .cryptedmicro or .crpyted files are, or search the whole computer. "Find files" previews them; nothing is changed.',
               'Keys: enter the licence key and any keys you know. Check licence confirms it and loads the recovered keys this build knows.',
               'Search: Quick takes seconds and is often enough. Standard and Deep guess harder. The structural brute force tries every key by length.',
               'Output: where recovered copies go. Your encrypted files are opened read-only and never changed.',
@@ -1369,7 +1370,7 @@ def run_gui():
             gui_note('collecting the files from %d places into a file list\u2026' % len(s['paths']))
             flp = write_file_list(s['paths'], s['recursive'])
             if not flp:
-                message('No encrypted files', 'No .cryptedmicro files were found in the places you chose.')
+                message('No encrypted files', 'No .cryptedmicro or .crpyted files were found in the places you chose.')
                 return
             state['file_list_tmp'] = flp
         args = build_args(s, flp)
@@ -1471,6 +1472,8 @@ def run_gui():
             counts_l.configure(text='   '.join('%s: %s' % (k.split(' (')[0], fmt_count(v)) for k, v in state['counts'].items()))
         elif kind == 'gatetime':
             state['gate_when'] = d['when']
+        elif kind == 'journal':
+            state['journal'] = d['path']
 
     def update_progress(d):
         name = d['name']
@@ -1515,6 +1518,13 @@ def run_gui():
                                           wraplength=580).pack(anchor='w'),
                          [('Stop here', False, 'ghost'), ('Keep going', True, 'primary')])
             gui_note('length %d: %s' % (L, 'keep going' if yes else 'stop here'))
+            job.send('y\n' if yes else 'n\n')
+        elif kind == 'archive':
+            log_write(tail)
+            state['buf']['out'] = ''
+            yes = dialog('Do the restored files work?', lambda f, s: lbl(f, 'Open a few of the restored files now (photos, documents, anything important) and check they look right.\n\nIf they do, unmicro moves the encrypted copies into a zip in the output folder. The zip is read back and every file in it checked before any encrypted copy is deleted. If you are not sure yet, choose Not yet: nothing is moved, and you can do this later with the --archive-encrypted command shown in the log.', wraplength=580).pack(anchor='w'),
+                         [('Not yet', False, 'ghost'), ('They work: zip the encrypted copies', True, 'primary')])
+            gui_note('encrypted copies: %s' % ('moving them into a checked zip' if yes else 'left where they are for now'))
             job.send('y\n' if yes else 'n\n')
         elif kind == 'close':
             state['buf']['out'] = ''

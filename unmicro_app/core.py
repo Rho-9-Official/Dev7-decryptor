@@ -38,6 +38,7 @@ from . import __version__ as APP_VERSION  # noqa: E402
 WINDOWS = os.name == 'nt'
 MACOS = sys.platform == 'darwin'
 EXT = '.cryptedmicro'
+EXTS = (EXT, '.crpyted')
 LICENSE_ENV = 'UNMICRO_LICENSE'
 CONTACT = 'recon@rho-9.com'
 
@@ -520,9 +521,12 @@ def build_args(cfg, file_list_path=None):
         a.append('--identify')
     elif cfg.get('out'):
         a += ['--out', cfg['out']]
+    in_place = cfg.get('in_place') and not cfg.get('identify')
+    if in_place:
+        a.append('--in-place')
     if cfg.get('flat'):
         a.append('--flat')
-    if cfg.get('overwrite'):
+    if cfg.get('overwrite') and not in_place:
         a.append('--overwrite')
     verify = cfg.get('verify', 'normal')
     if verify == 'strict':
@@ -562,7 +566,7 @@ def quote_arg(s):
 
 
 def find_encrypted(paths, recursive=True, cancel=None, limit=200000):
-    """Yield (path, size) for .cryptedmicro files under paths."""
+    """Yield (path, size) for .cryptedmicro and .crpyted files under paths."""
     seen = 0
     for p in paths:
         if os.path.isfile(p):
@@ -577,7 +581,7 @@ def find_encrypted(paths, recursive=True, cancel=None, limit=200000):
             if not recursive:
                 dirs[:] = []
             for f in files:
-                if f.lower().endswith(EXT):
+                if f.lower().endswith(EXTS):
                     fp = os.path.join(root, f)
                     try:
                         yield (fp, os.path.getsize(fp))
@@ -588,9 +592,21 @@ def find_encrypted(paths, recursive=True, cancel=None, limit=200000):
                         return
 
 
-def guess_format(size):
+def guess_format(size, path=None):
+    """Format label for the scan summary. With path, the first bytes are
+    read too, since a tagged (MICRO_V2, FLDATAV1) file can be any length."""
     if size == 0:
         return 'empty (damaged)'
+    if path is not None and size >= 8:
+        try:
+            with open(path, 'rb') as fh:
+                tag = fh.read(8)
+                if tag == b'MICRO_V2':
+                    return 'newer (MICRO_V2, AES-GCM)' if size >= 52 else 'too short (damaged)'
+                if tag == b'FLDATAV1':
+                    return 'newest (FLDATAV1 .crpyted, AES-GCM)' if size >= 36 else 'too short (damaged)'
+        except OSError:
+            pass
     if size % 16 == 0:
         return 'older (AES-ECB)' if size >= 16 else 'too short (damaged)'
     if size >= 44:
@@ -614,6 +630,8 @@ RE_BRUTE_LEN = re.compile(r'structural brute len=(\d+)')
 PROMPT_PAUSE = 'Choose [1]: '
 PROMPT_CLOSE = 'Press Enter to close this window.'
 PROMPT_LICENSE = 'License key: '
+PROMPT_ARCHIVE = 'Move the encrypted copies into a zip now? [y/N] '
+RE_JOURNAL = re.compile(r'^Restore journal: (.+)$')
 
 
 def parse_line(line):
@@ -646,6 +664,9 @@ def parse_line(line):
     m = RE_GATE_TEXT.match(s)
     if m:
         return ('gatetime', {'when': m.group(1)})
+    m = RE_JOURNAL.match(s)
+    if m:
+        return ('journal', {'path': m.group(1)})
     return ('text', {'text': s})
 
 
@@ -690,6 +711,8 @@ def classify_prompt(tail):
         return ('close', None)
     if tail.endswith(PROMPT_LICENSE):
         return ('license', None)
+    if tail.endswith(PROMPT_ARCHIVE):
+        return ('archive', None)
     return None
 
 
@@ -1520,7 +1543,7 @@ DEFAULTS = {
     'level': 'standard', 'dumb': False, 'charset': 'turkish', 'dumb_mode': 'ask',
     'workers': 0, 'gpu': False, 'max_passes': 8, 'max_candidates': '', 'checkpoint_on': True, 'checkpoint': '',
     'seen_cap': 1000000, 'pure_python': False,
-    'out': '', 'identify': False, 'flat': False, 'overwrite': False, 'verify': 'normal', 'fix_ext': True, 'force': False,
+    'out': '', 'identify': False, 'in_place': False, 'flat': False, 'overwrite': False, 'verify': 'normal', 'fix_ext': True, 'force': False,
     'engine': '', 'python': '', 'ui': '',
     'limits': {'max_temp': 95, 'max_ram': 92, 'min_disk_gb': 2, 'min_battery': 15},
     'measured': {}, 'keydata': {},

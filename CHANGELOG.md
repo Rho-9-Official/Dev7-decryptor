@@ -2,6 +2,125 @@
 
 All notable changes to unmicro, the Dev7 / Micro (`.cryptedmicro`) decryptor.
 
+## 5.2.0
+
+### Changed
+- **One more recovered operator key**, seen with the OctopusWarrior build;
+  the sealed list grows from 114 to 115.
+- **License key.** 5.1.2 was never published, so this build is sealed under
+  the same key as the current public release (5.1.1); the 5.1.2 key does not
+  open it.
+
+### Tested
+- Against the bot's own `.crpyted` output from a lab run: 14 of 14 files
+  open and verify under the operator's key (files of 0 bytes to 3.9 MB, and
+  each matches the original's SHA-256 where one was recorded), a wrong key is
+  refused, and `--in-place` plus `--archive-encrypted` ran end to end.
+- `--self-test` and `--list-keys` under the key; the old key refused; the
+  test suite with the key.
+
+### Fixed
+- **Worker processes on Windows use the same key stretch as the main
+  process.** Windows starts each worker as a new process, so the workers
+  used the built-in FLDATAV1 salt even when `--fldata-salt` gave another,
+  and a key under that salt could not be found with more than one core.
+  The pools now pass the round counts, the MICRO_V2 salt mask and the
+  FLDATAV1 salt to every worker.
+- Two tests that failed only on Windows: the worker test (same cause) and
+  the zip member-name test, which now expects the drive letter Windows adds.
+
+### Added
+- **`--scavenge` finds the `!micro` key in a dump of the bot first.** In the
+  lab the OctopusWarrior bot's memory still held the Discord message
+  (`"content":"!micro <key>"`), the command and the bare key after the files
+  were encrypted. The argument of every `!micro` / `!unmicro` found in a dump
+  (ASCII, UTF-8, Java's Latin-1 compact strings, UTF-16) is now tried before
+  any other scavenged string, whole and as its first word; before, the JSON
+  copy came out glued to the next field. Short runs with spaces are tried
+  whole (`gizli anahtar`), non-ASCII words (Turkish letters, in UTF-8 or
+  UTF-16) are picked up, with filters that keep decoded binary out (about
+  20 extra candidates per MB of random data). Dumps are read through a
+  memory map, so a pagefile or hibernation file no longer has to fit in RAM.
+- **Restore in place (`--in-place`, and a toggle in both windows and the text
+  menu).** Verified files go back to their old folder and name next to their
+  encrypted copies, through a hidden working file in the same folder and a
+  move that never replaces an existing file (same contents: counted as
+  restored; different: saved as `name (restored).ext`). Free space is checked
+  first, falling back to `--out`. A journal records every file. When the run
+  ends the person is asked whether the files work; only on yes are the
+  encrypted copies moved into a stored zip with a manifest, which is read back
+  and hash-checked member by member before any encrypted copy is deleted (and
+  only if unchanged since zipping; split into parts when space is short).
+  `--archive-encrypted JOURNAL` (no license needed) and `--archive-to DIR`
+  do that step later. `--yes` never answers it.
+- **`.crpyted` (FLDATAV1) files open.** The OctopusWarrior builds of the bot
+  (late November 2026) write `<name>.crpyted` (sic) as
+  `"FLDATAV1" | iv | ciphertext | tag`, key = PBKDF2-HMAC-SHA512 at 150,000
+  rounds over a 24-byte salt fixed in the build and not stored in the file
+  (format taken from the decompiled bot; the lab's encrypted copies are each
+  exactly 36 bytes longer than the original, as the layout says). unmicro
+  looks for both extensions, sends these files to the GCM search at any
+  length, and stretches each guess once for all of them. `--fldata-salt HEX`
+  sets the salt for a build that carries another one. The GPU key stretch,
+  `--gcm-brute` and the GUI's file search and format labels cover them too.
+- **MICRO_V2 files open.** Builds of the bot from November 2026 write
+  `"MICRO_V2" | salt | iv | ciphertext | tag` and derive the key with
+  PBKDF2-HMAC-SHA512 at 750,000 rounds over the salt XOR a constant mask
+  (format taken from the decompiled bot). Until now unmicro read the salt from
+  the first byte of these files, so no key could open them: a victim's two
+  GIFs that 5.1.1 left locked open in seconds with a recovered key. The
+  tag decides the format, so a MICRO_V2 file goes to the GCM search at any
+  length and is never tried as ECB. Both GCM formats can sit in one folder.
+- **`--gcm-brute`, with `--min-len` / `--max-len` (default 1 to 7).** The
+  incremental brute force over `--charset`, now for the GCM files too, after
+  every other method. Resumable with `--checkpoint FILE` (position saved to
+  `FILE.gcm` every 30 seconds and on Ctrl+C; a saved position never passes a
+  key that was found). The speed is measured as it runs and the time for each
+  length, and for everything up to `--max-len`, is printed. Each guess is a
+  full key stretch, so this is for short keys: on an RTX 3060, 4 characters
+  take hours, 5 take weeks, 7 take centuries (see the README).
+- **GPU PBKDF2-HMAC-SHA512** for MICRO_V2, about 720 keys a second at the
+  full 750,000 rounds on an RTX 3060. The GPU self-test now checks both hashes
+  against hashlib, including the full round count of each format.
+
+### Faster
+- **GPU key stretch about 1.6x (SHA-512) and 1.8x (SHA-256).** The hash
+  loops are fully unrolled so the message schedule stays in registers, with
+  native 64/32-bit rotates and bitselect, and four times the batch. The older
+  GCM format goes from about 1,350 to 2,400 keys a second on an RTX 3060.
+- **The GPU no longer waits for the tag checks.** Each batch is split in four
+  and the GPU stretches the next part while the CPU checks the last: 626 to
+  691 keys a second end to end on MICRO_V2.
+- **No more slow batches at odd sizes.** A batch whose size had no good
+  divisor (the last one of a tier, or one cut by `--max-candidates`) let the
+  driver pick a tiny work group and ran several times slower; one took
+  3 minutes instead of 15 seconds. The key stretch launches are now rounded
+  up to a multiple of 256.
+- `--self-test` checks a published PBKDF2-HMAC-SHA512 vector.
+- The window's scan summary labels MICRO_V2 files.
+
+### Tested
+- 162 tests (26 new: MICRO_V2 layout, block-aligned and streamed probes,
+  mixed formats, brute order, checkpoint resume and hit safety, CLI end to end,
+  GPU SHA-512 against hashlib). The victim's two MICRO_V2 GIFs recovered with
+  `--gpu`, tag verified.
+
+## 5.1.2
+
+### Changed
+- **11 more recovered operator keys.** The sealed key list grows from 103
+  to 114, from keys the Chattering Magpies typed into their own bot while
+  Rho-9 was watching. They are tried first in every search, like the rest,
+  so files locked with any of them open in seconds.
+- **New license key.** As with every release, this build is sealed under a
+  new key; the 5.1.1 key does not open it. Victims with a confirmed case get
+  the new key from recon@rho-9.com, same as before.
+
+### Tested
+- `--self-test` (sealed-blob integrity) and `--list-keys` under the new
+  key; the old key is refused. The test suite, including the end-to-end
+  engine tests, with the new key.
+
 ## 5.1.1
 
 ### Fixed

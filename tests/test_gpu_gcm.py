@@ -251,3 +251,43 @@ except ImportError:
 
 if __name__ == '__main__':
     unittest.main()
+
+
+@unittest.skipIf(_DEVICE is None, _WHY)
+class KernelSha512(unittest.TestCase):
+    """The MICRO_V2 key stretch (PBKDF2-HMAC-SHA512)."""
+
+    def test_matches_hashlib(self):
+        pws = [b'', b'k', b'x' * 111, b'x' * 112, b'y' * 128, b'y' * 129, os.urandom(300), 'Dev7-çğış'.encode('utf-8')]
+        salts = [os.urandom(16) for _ in pws]
+        for iters in (1, 2, 4097):
+            got = _DEVICE.derive(pws, salts, iters, hash='sha512')
+            self.assertEqual(got, [hashlib.pbkdf2_hmac('sha512', p, s, iters, 32) for p, s in zip(pws, salts)])
+
+    def test_mixed_formats_in_one_call(self):
+        from test_micro_v2 import FAST_ITERS
+        old = unmicro.GcmKdf('sha256', 3001, os.urandom(16))
+        new = unmicro.GcmKdf('sha512', FAST_ITERS, os.urandom(16))
+        keys = ['a', 'b', KEY, 'çğ']
+        kdfs = [old, new, new, old]
+        self.assertEqual(_DEVICE.derive_keys(keys, kdfs), [unmicro.gcm_kdf(k, s) for k, s in zip(keys, kdfs)])
+
+    def test_full_v2_rounds(self):
+        kdf = unmicro.GcmKdf('sha512', unmicro.V2_KDF_ITERS, os.urandom(16))
+        self.assertEqual(_DEVICE.derive_keys([KEY], kdf), [unmicro.gcm_kdf(KEY, kdf)])
+
+
+@unittest.skipIf(_DEVICE is None, _WHY)
+class OnDeviceV2(Base):
+
+    def test_brute_same_as_cpu(self):
+        from test_micro_v2 import FAST_ITERS, make_v2, gif
+        with mock.patch.object(unmicro, 'V2_KDF_ITERS', FAST_ITERS):
+            path = self.p('a.gif.cryptedmicro')
+            make_v2(path, 'cab', gif(5001))
+            plan = unmicro.gcm_brute_tiers('abc', 1, 3)
+            cpu = unmicro.sweep_gcm([path], plan, quiet=True)
+            unmicro._KDF_CACHE.clear()
+            gpu = unmicro.sweep_gcm([path], plan, quiet=True, gpu=_DEVICE)
+        self.assertEqual(cpu[0], ['cab'])
+        self.assertEqual(gpu[0], ['cab'])

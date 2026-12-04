@@ -26,8 +26,11 @@ except Exception:
     _filetype = None
     HAVE_FILETYPE = False
     FILETYPE_VERSION = None
-VERSION = '5.1.1'
+VERSION = '5.2.0'
 EXT = '.cryptedmicro'
+# The OctopusWarrior builds of the bot (2026-11) name their files
+# <name>.crpyted (sic). Every name this tool looks for, longest first.
+EXTS = (EXT, '.crpyted')
 WINDOWS = os.name == 'nt'
 # Newer !micro builds (AES-256-GCM). Same .cryptedmicro extension, so the
 # format is told apart per file: salt(16) | iv(12) | ciphertext | tag(16),
@@ -38,12 +41,42 @@ GCM_TAG_LEN = 16
 GCM_OVERHEAD = GCM_SALT_LEN + GCM_IV_LEN + GCM_TAG_LEN
 GCM_MIN_LEN = GCM_OVERHEAD
 GCM_KDF_ITERS = 600000
+GCM_KDF_HASH = 'sha256'
+# Later !micro builds (seen in the bot from 2026-11) tag the file instead:
+# "MICRO_V2" | salt(16) | iv(12) | ciphertext | tag(16), key =
+# PBKDF2-HMAC-SHA512(typed key as UTF-8, stored salt XOR V2_SALT_MASK,
+# 750000, 32 bytes). The mask is a constant of the bot (same in every
+# build seen so far), applied before the salt reaches PBKDF2.
+V2_MAGIC = b'MICRO_V2'
+V2_SALT_MASK = bytes.fromhex('7e9a1f4cd3568b2e1144f039ac6705be')
+V2_KDF_ITERS = 750000
+V2_KDF_HASH = 'sha512'
+GCM_V2_MIN_LEN = len(V2_MAGIC) + 16 + 12 + 16
+# The OctopusWarrior builds (2026-11) write <name>.crpyted as
+# "FLDATAV1" | iv(12) | ciphertext | tag(16), key =
+# PBKDF2-HMAC-SHA512(typed key as UTF-8, FLDATA_SALT, 150000, 32 bytes).
+# The salt is a constant of the build and is not stored in the file, so a
+# key stretch done once serves every file of that build. --fldata-salt
+# replaces it for a build that carries a different one.
+FLDATA_MAGIC = b'FLDATAV1'
+FLDATA_SALT = bytes.fromhex('a37fc2915ed804bb62f31a873dc5490ef72c6b38a19d5074')
+FLDATA_KDF_ITERS = 150000
+FLDATA_KDF_HASH = 'sha512'
+GCM_FLDATA_MIN_LEN = len(FLDATA_MAGIC) + 12 + 16
 GCM_KDF_CACHE_CAP = 200000
 GCM_READ_CHUNK = 1 << 20
 # Key-search tiers that are run against GCM files. Every guess costs a full
 # 600,000-round PBKDF2 there, so the open-ended generators (fitted model,
 # structural brute) are left to the ECB files.
 GCM_TIERS = ('supplied keys', 'wordlist', 'recovered operator keys', 'scavenged strings', 'recovered key variants')
+# --gcm-brute adds 'GCM brute len=N' tiers: every string of N characters
+# over --charset, resumable with --checkpoint. Each guess is checked
+# against one probe file rather than GCM_PROBES, since the key stretch is
+# the whole cost and a single !micro run uses one key for every file.
+GCM_BRUTE_PREFIX = 'GCM brute len='
+GCM_BRUTE_PROBES = 1
+GCM_BRUTE_MAX_LEN = 7
+GCM_CKPT_EVERY_SECS = 30
 # A GCM guess is checked against GCM_PROBES files at a time. For the bounded
 # tiers below, a miss on those files moves on to the next GCM_PROBES, up to
 # GCM_ROTATE_FILES files in all, so one truncated or foreign file among the
@@ -109,7 +142,7 @@ PLAIN_METHODS = {
 }
 
 def plain_method(name):
-    if name.startswith('structural brute len='):
+    if name.startswith('structural brute len=') or name.startswith('GCM brute len='):
         return 'every possible key of %s characters' % name.rsplit('=', 1)[1]
     return PLAIN_METHODS.get(name, name)
 
@@ -400,10 +433,12 @@ def summarize_methods(names):
         out.append('every possible key of %d to %d characters (slow, may not finish)' % (min(lengths), max(lengths)) if len(lengths) > 1 else 'every possible key of %d characters (slow)' % lengths[0])
     return out
 
-def next_step_hint(brute, dumb_brute, any_ecb):
+def next_step_hint(brute, dumb_brute, any_ecb, gcm_brute=True):
     """What to try next, in words, for files that no key has opened."""
     if not brute:
         return 'search harder. Run again at the Standard level (--brute), which also tries likely variations of the known keys.'
+    if not any_ecb and not gcm_brute:
+        return 'brute force the newer files (--gcm-brute --gpu, with --checkpoint FILE so it can resume; short keys only, each guess is slow), search a memory dump, pagefile or hibernation file for the key (--scavenge FILE), or supply a key you know (--key).'
     if not any_ecb:
         return 'search a memory dump, pagefile or hibernation file for the key (--scavenge FILE), or supply a key you know (--key).'
     if not dumb_brute:
@@ -574,183 +609,185 @@ def plain_path(path):
 
 _SEALED_BLOBS = {
     'K': {
-        'iv': 'SPr3Ffs6FmWEhz4pHVQIOA==',
+        'iv': 'M2phpsuvjJUObRLUjlXziA==',
         'ct': (
-            'mqtCHAY+8jXhwd9Le87be6OKy2KvrjddaT8P3GCgTO0CJLe4CW5bODw4CdoThlnNzmR3'
-            '+hZ2vEvyXs9qVIBwPGhvrkVJCfuIbYnd7nu4n0CPRPlaceXLmGNOH9FOGv0gVP5Z/vOg'
-            '+hFlSNxJcdB3yjNNeuoFAzIrBtehecjKSHft3ly2tsS6zjRZrBoHvyWE2exq5ng1tWXj'
-            'LfVnt8yyuGiL+fPC+dSkss8eD/UrC8GmYCNItyj+MkPZJoyIjOmZEfIbUT5ouadxMw/W'
-            'TxEU/u6HV3434TvvhR+avpNHvF5LO9OoObxWX7/lqxFtEHg4Ool0svLSvTzvNTIaxYKG'
-            'mJlgvhBMPOWQ6KgqGc2Ly7b7YCV8Esx5tfLkiFK1vPj4hep3SVE+GNinXGswiI/CaqdK'
-            'zJoik4v7reptXFsHhub+YMlebo0In8GXszxLESvOFA123yHajaJjvINaFIntQaHxBXvc'
-            'j8TQAYW821lnenjdgi97pTw+bgJ6C3hK4x3/Gd0/QnLSkdqHBDc/tnAO433sR5BGaxR3'
-            '7ON8rbID5ToOl/QZ9ovm1VwK8wNyByiggYUb0+rid17OHpAhuGYyRjdNUdWH5s1Y3OCh'
-            'GVDeBj1PHng44qtyczeT+dHf4F6XIMUlO8Af0CS6W7kcZrjuOlIqoSbsDkRzcY6uITvf'
-            'GMYQbiH+oaFAZUQF/e5RYhUvNm2+CwE6F6vsSo0b3w4bFbEHFWXq5qg7erGY9X8FtpbY'
-            'GbLDGMmbBbvG+3WHYAimzMCQ07RQurfu601K7SMgi4Zsi7QOCNavPuW15rJpQ7zLbWdq'
-            '4U1Rek4INnBMw7w4obLPa62+tLIPPNyrcO/QugOP8LQN5nYHNOIbHnCzt8SKG8fNcRml'
-            'yfvOng1snU0jEsWitx4dQs7l8j9YlI5R2UZ2FCeVFuHvLzzsH4KOf+UUN8DYRtnODHsD'
-            '6f2ZaPTGOgS7tXo5jaloqsshlPuhRRrSzg3ra2qqJx7O+WH5XZ1lr/H7rB7Qr2lFP2co'
-            'dVi7hKdb15kcZsBMRe8JSG1KFE8cxW4DWZkJkQHEUPxowiz7p6GPP2LjsWvT4rey0u4j'
-            'hojKFk2iQMEugVQpqwHethk8O5lSRTrqCjFX7frc6uFm5lp8er/7ci9v86YLLd3sy2OP'
-            'kRSiq8Pq5907UAgHT6fzciQrscwUmFmbMOzKUnG1oY2pp6bvdAN9uIIFxpVBVrItr2Mw'
-            'Ke51LwHY7Jy4yXYSJkT6tvSpzTkL2XISSA5HJ27+CgIe58ZWQTVVrsncoyWeJoEZQy0r'
-            'mVzbiJTnNH9ugYPiwaDUPr05EtW6z+le0D/rFbQKyK0qsyncQu0a83H3eg+kh5tmmpIO'
-            'MSy7JnRiixyjKWncTUipeJhmNq/wvZ4LcJVM9J5OMT+YQowaTWKiF4eD5Hw21vsTLKU8'
-            'UA=='
+            '4mAr50ei3SuKLMRRD3K3tgOz06z4FEZ8PgVISvdk8a8TLEw/zLZt89BPXlE79qLaCCQF'
+            'piN2nEEleCsGjTnxWS46dgRKdiqhoV8SpR6jv28aju1a1OhOYy6bTydPrtbtboMLmrfK'
+            'yhzzC1mYaXgD3uofVRgk+57hF8K5D00Kky2DTc7MHi2F6cCfYhcqaYqziR8ze3KeAf22'
+            'fY8ExmqUFEwCaSS+uHYANOUFUVocAtplL2lr3BEFhuXZIiQ7SxlflTMBnCBhacMCUhld'
+            'jRhZIcw4LxbngAtCnemPNKRP9TLK2DsqO+As42fdRguD05ceyWhCzP5d874FPVxiNxe6'
+            'hZ+5H69zWAY1Ys5oGA0+wih+KIvclpk40eGrLRc2zzcSoa4rNa4Q05lZJOCLIInc2HIl'
+            'iT0Lpopu/gToXkDrhEUFd/rQg053Bgpw+iSxwWf4jS9S0OXNrdfW+rp71sxNg0qvkiFa'
+            'f1+yW9MKDXnf2xYEeh5148AuN/5MZbBaIgGXGL5BsdWwgjKr+vwwobR5FugqOtEuj13J'
+            'MI2fB4jglHiuyqQ+jSAA/dNB7yzIdLyNgsVgjC6N+4AYUdhvBf7Ely/qR3XXvNuf5X8S'
+            '6KQJOjHGuwg/+gcD3xCNaUh9yXhFgOO2TMTCeMSkIjnhyESErNAz3DH5bDy/OMhMEYMt'
+            'yXP14Kq1rWAxk4GRtCKqSG7Qw9hDiW4bZzE9Ec3KsF++Rok+2JxBrhwG2PylrzzbRpy6'
+            'lmNhIT5U3YGaIyfA1Mk1838zKlCICLGMEx6G2o3kYJEt0drZQgn7p1tH7mjpOy/T8ecc'
+            'T1BFX4oc+NHRzQYJJyUl6DxM4D25zWOMMeiGOIZzAMTW3VegdY+5TuyUGwClvhaTWWkr'
+            'ue1hfdb6mMdbcag7GYjdGLD5AWk/wgDNaNTP9AXmyFlVTVlOo5xS24d+JSspoJ50cN73'
+            'wckRX73HYUo+VlrHvCaAj4WTBnCye4WmHN/0Wwf8Gl2EI/nWvgsY8Q4K/76/QvEplhfD'
+            'Zbc16lWbxRE+5GkAV6xHSL17V568Bh59IvguwGyUYHAQzBtIx9o4u4/fV9lxbCKKEmFS'
+            'P1Ve+IYj3E/L3yRBkIa6ya9xx1/zlXOhTJug+SktJ7Fgj4hFcpef7xUGD8rpeSITaxRy'
+            'm8+f3dJ02cJVYddu+DDz01T9pYC2buSJ3EZ982VPda5odXMswWqhShDGzkdPb2MmDz9p'
+            'JAsRk3nS6oS890yBHH3llGEFwOxheU8JYOb1EuvqbNy82hKQWtbYZTAMVDxnk1NIx1E8'
+            'ILDa7AaBDDVUygaTstzrdOTyAXZOhjDWUexHl35U7nQrmPm0aF1xfTf2AomKJh9rhfpT'
+            'cRc96B2tnMUR+lpcXLfquQd79MNEkPjacUe7oZ7NLNujQt+wGxrf8r2lF9DJj/3zGkcz'
+            'gq0xytyux+bwVS7cDlKtZf+I+OoXwn/qrDGdl+AA2kgZpaeHxx/4iqrj5TXbujtUsrRR'
+            'e+BQ30AxWmDqJ52j1PMcHCJpqh+UZdTRBJbvM9VrwESrAcIlzW0rTfRE0wwEH6Gv4nB2'
+            '4y4hllDnPeVD7mQPL0A3uKDGbtTOD9uzGjdW'
         ),
-        'tag': '9JOploDj0HmdoKWr5F4E+wbWHxwDEW/nyUpdFPfoy4I=',
+        'tag': 'nY1qfDstoMgH7zxqBjxbpUWN0an7ijnD1um0nRRTKic=',
     },
     'H': {
-        'iv': 'K2o8qRXy20VZX519Lp60zA==',
+        'iv': 'c3GZrFelQWhICUdT9VTaiQ==',
         'ct': (
-            'CN6e2KwN19fNgYtfs/obkP239Hg90+c/6YNneSPq0ra0SmB1N7p+/LY1j6T1O2FeFWz6'
-            '2WceV+ZS+vFOqZXVXBH5Qs4QNqDeKZcVQcnkBV0nJgfEeLa5b35RBRIs/8zmF8bMNwGI'
-            'IYhS4px0xIRrXIVehLac5si4lk0bWoMbeILiErNYwQgp9LaAIcw1qswJC1/mk5mz5A8V'
-            'HOHS1OsXUwPtGdYwANfZSILkw5bS0z9haIo+fZbWQI1WFNkGABE/Ylx9mKaAOn8zME+u'
-            '1LWWXzgHfz9WLDOmJVT3kg2vPTZ9s3rNm7esifMnWRSn2Ac1vuDJTKw5owEm73GjkQi2'
-            'NBA87mCZ1VvXHdQ6KBDOm3FWdQenLK9N035s3IKF/C93vhiW7Ciw/WKpUDSaRNTZi4Za'
-            'zuFq0pHX5Jj8pVtwPRU8Ys1T2V4LW7Zb3vluJamiSC6+AQKLTRM1uf/sMvacBen8h3pv'
-            'EuG1SxQe1W0DzsY='
+            'TGYiUyhJ42RC4pxAR0bwnWUiwXmLvmYW5TL/F+CKG22q+CZg45XI+B9EHPlRZg02ZUrP'
+            'uVhwZa6RMWQG5ziCUwv+MbsjJNicJpQs5wK3Mqn+9dWFhpM2TJIXyK7QlLaBvcJ1SRAf'
+            'v3dYLeA5Y4tzj3+fU/MEPznBqZmcLg22HaN7Yy/RsBX+YmGtFQcLmGA1NofdhKYYZIwF'
+            'yfbLMHoCTVdQGsLBW3SpJ11h/dsU5cvfkmhY7CqdcnFv3L24E+OFTIEJE1pwSegtZeN5'
+            'AR/kntHRE3ouxyGgoP5ad4nlfI9I7H3sY3N2eJxH8ofTU0aROpOev4V4x2QpUGFutrUu'
+            'Sez5EFZeVV91xYsHCtIfRGrwIHZ4c5fovgRJI4f3csmQoAnWAxQdB9iE2exCtRuPDJeI'
+            'bEvQi0osTEaUgH4zrsg+Y6svfW3Nd3g7VBE8k3wXc2lLo29SDIYQW9b/qtnDirWTyZPj'
+            'V8fAD0RpRsy0sZ0='
         ),
-        'tag': '8mKxdLSMN/xrri8x7mhjtPZjnqsPhVtC3GWJnAXM/Vc=',
+        'tag': 'vro5knFQzbLSzUuEe1ai4QVAWhu2ls22PfdBojndKhw=',
     },
     'V': {
-        'iv': 'QnAbwzUIfdMPTskwUf1DHw==',
+        'iv': 'CM/Cu5KyMM6khfTGaWqydQ==',
         'ct': (
-            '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'
-            'SMAMRJBane4='
+            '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'
+            'Riil1oj2vzc='
         ),
-        'tag': 'LPR++6OInZ+Kgnz4H5XoUrh7BII2yL8cCBM6cEEpsvI=',
+        'tag': 'XDHCZ/Tg8ZBiJunyYGB/f2cpbap4BWJm+2IH5gwMw9M=',
     },
     'S': {
-        'iv': 'L83gTVpvD4VJVbfcFBamWA==',
+        'iv': 'ziN4aymgKCfSEFZ8mla+jA==',
         'ct': (
-            'CF/aYD0bMainYR5EDMcmTCPqC7uf5FsJWGOy3G9lfjAv4KWcNrFAaxeYcfoTCU6kVXEp'
-            'tOlrNk8F/YOyf9kaJKGdXPYpJ1LuVetl9LJvDwhPslmmJO8fImlj8ID1Ri1BqRlM/Cvn'
-            'eOvM2Dcr0AUJdVMA57MR++Wrs9fkMD7/BxTwj30Bnk1VYiacdap8vCYonpL6zedcRXQd'
-            'VC1LETXdJxthIX+xnh0MF0SlCCwSvDOQOROg/huWfmkReExYHMt+NFKzJVXJlwQk5HBp'
-            '1cf5mqphlY3eAj/6KKIERZDenQnNpLynhN8j9OPLYnB8uvxV1SpPONpf5Ejg8qTah4fG'
-            'bZYvysJc2aJkeYhUofdCGT91KPkk/Mmg/ENzZRtbR6m/BqpeNCPsAg1aA9vxBu07cEl1'
-            'yn/5QpFAn48ImAWxAAM3WgG/lVIjuLEoY7yDPs+Cfg8Ac2MoXDa8bIJJwvDFw8i/UgNU'
-            'w1kHWNzMFMSn/mo='
+            'WRlyu/bbXbRn/tpxU5ubGpx7L1m1HkXggaViAnsvdIgxMw+nUWhiC6sTFIUk3y4ig2fk'
+            'FVT//rOcwBwr6zQyN6dz+al+ZdeyOm2ynaLoGMeSlozBz2IPbAvw2M9RFYYRVOjlZEky'
+            '9vCD58rAuoCb4of1yGmtHBksUxXAER1vTeZ+Euc0VepF7dCUNxYYnuNhNXpUgM3NIwFx'
+            'ckpnnJK5yAUI5tu0qOZPNynKkIoXuisnsmTqHJwf9Rmxy7uNBOLG1UmM4NGHuwWhibRL'
+            'PMqipyqHIO4RwpCNjjfsJw4A4Irtr0sbdbH1Mf0vEAZu9Vv5I4eW7IR6Uzg68gL1AUr8'
+            'sEfZ/r15lL3vMUiAaezSWxlmYqTJW2eys2H8/iQ8Gx760HsGSKOJ/OgMT+2y14Hc/xcA'
+            '03j2R7yawH2/PpNyVzu6MDcaAFoOepgX8Up/3mA1xwUOieGz6lX7jkBexkCzr+DGNjSA'
+            'GwLQ7bcsWHV61LY='
         ),
-        'tag': '7eayjo8cvvoyu9RVuzeLKwsIbJwXwgNMMw1IMBvHep8=',
+        'tag': 'YmqkWX90fsGN6UHX8uQjy5RRlcNglirnMGRii3ve328=',
     },
     'R': {
-        'iv': 'mvhiYRBOriW2hkgXAt+i4g==',
+        'iv': 'lIL90mLEgl963ynbRLlXkg==',
         'ct': (
-            'BfpYrCg8dL5OSFDWpQA2RU47sItob13WtpG3rmesvaSngsbG6PxQ/ao5GY6LM163137+'
-            'gzvpchIyJUTawLDV9VE8lMm0hbdz5lblxHpFj+TPb8zBu+Cz0aFcWCnY/7QqIyF3vUHQ'
-            'eATxVGObyc/QAg=='
+            '7mwxK0tdxmwWuuLWchwKuKMoB8ANaIUqWI8onLFMJYsbkQqxvWOc8k8f83fzJqRyCUWH'
+            'Gy6wUCSDk2J3JSBW9n72XVI0PmrJaPW5ShbZwd74BTMFZFGlNXIk4Kqncso6WfYAr7Rm'
+            'ojbNltKkk0KOPA=='
         ),
-        'tag': 'rEpUwXCWOOBsTOlJIimeX5a8gic7x+sndOs2cAVzcCw=',
+        'tag': 'y1xHziw/53jgem8JoolTpYWD+YbTlRaKXFOrLcUZdBA=',
     },
     'N': {
-        'iv': '5KDxZ+Kyk+UmxAO2tEUfjg==',
+        'iv': 'cI/oZCMshGg8176AM1VU8g==',
         'ct': (
-            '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'
-            'iWciCZk='
+            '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'
+            'kGyWLfU='
         ),
-        'tag': '9uGunmsVnhorjEdWNRf8kARLjM9E0CAezVv++MDYidI=',
+        'tag': '5NAEkDapQbcb8vWrZlk1uyH6VGsCHOTae+QGSEpAmiQ=',
     },
 }
-_SEALED_INTEGRITY = '414bf6afcb710120dd7037093c61bda38c31e97aca94e6f903478d3e8fa45843'
+_SEALED_INTEGRITY = 'ca7a6a872d181f366ceb7dd4aeac83097b01cb6b407db374e4a6c0369bda655a'
 
 # These start as None and are populated by _unlock() once the license key
 # has been supplied. Any code that touches them before unlock sees None,
@@ -1226,6 +1263,14 @@ def self_test():
             print('  PBKDF2-SHA256 vector: FAIL')
             return 1
         print('  PBKDF2-SHA256 vector: OK')
+        # MICRO_V2's KDF, against the widely published PBKDF2-HMAC-SHA512
+        # vector ("password", "salt", 1 round, 64 bytes).
+        want_dk = bytes.fromhex('867f70cf1ade02cff3752599a3a53dc4af34c7a669815ae5d513554e1c8cf252'
+                                'c02d470a285a0501bad999bfe943c08f050235d7d68b1da55e63f73b60a57fce')
+        if hashlib.pbkdf2_hmac('sha512', b'password', b'salt', 1, 64) != want_dk:
+            print('  PBKDF2-SHA512 vector: FAIL')
+            return 1
+        print('  PBKDF2-SHA512 vector: OK')
         k = bytes.fromhex('feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308')
         iv = bytes.fromhex('cafebabefacedbaddecaf888')
         p = bytes.fromhex('d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72'
@@ -1414,7 +1459,10 @@ def classify_damage(path, size):
         return ('unreadable', 'size could not be read')
     if size == 0:
         return ('empty', 'file is 0 bytes')
-    if not ecb_shaped(size) and not gcm_shaped(size):
+    lay = tagged_layout(path)
+    if lay is not None and size < lay.min_len:
+        return ('stub', '%s file of %d bytes is under the %d byte minimum' % (lay.name, size, lay.min_len))
+    if lay is None and not ecb_shaped(size) and not gcm_shaped(size):
         return ('stub', 'length %d is not a multiple of 16 and is under the %d byte AES-GCM minimum' % (size, GCM_MIN_LEN))
     try:
         with open(long_path(path), 'rb') as fh:
@@ -1512,23 +1560,98 @@ def print_damage_summary(damaged, report=None, limit=10):
     print('  problem and they cannot be unlocked. They have not been deleted or changed.')
 
 _KDF_CACHE = collections.OrderedDict()
+_V2_HEAD_CACHE = {}
+
+# What PBKDF2 is run over for one GCM file: hash name, round count and the
+# salt as PBKDF2 sees it (for MICRO_V2, already unmasked). gcm_header()
+# returns one of these where it used to return the bare salt; anything that
+# takes a "salt" also still takes bare bytes, meaning the first GCM format.
+GcmKdf = collections.namedtuple('GcmKdf', 'hash iters salt')
+
+def gcm_kdf_params(salt):
+    if isinstance(salt, GcmKdf):
+        return salt
+    return GcmKdf(GCM_KDF_HASH, GCM_KDF_ITERS, bytes(salt))
+
+def v2_kdf(stored_salt):
+    return GcmKdf(V2_KDF_HASH, V2_KDF_ITERS, bytes(a ^ V2_SALT_MASK[i % len(V2_SALT_MASK)] for i, a in enumerate(stored_salt)))
+
+def fldata_kdf(_stored_salt=b''):
+    return GcmKdf(FLDATA_KDF_HASH, FLDATA_KDF_ITERS, FLDATA_SALT)
+
+def set_fldata_salt(salt):
+    """Use another build's FLDATAV1 salt (bytes)."""
+    global FLDATA_SALT
+    FLDATA_SALT = bytes(salt)
+
+# A tagged GCM file: the tag it starts with, how many salt bytes follow
+# the tag in the file, the smallest whole file, and the GcmKdf for the
+# stored salt. Untagged GCM files are the first format (bare salt first).
+GcmLayout = collections.namedtuple('GcmLayout', 'name magic salt_len min_len kdf')
+GCM_LAYOUTS = (
+    GcmLayout('MICRO_V2', V2_MAGIC, GCM_SALT_LEN, GCM_V2_MIN_LEN, v2_kdf),
+    GcmLayout('FLDATAV1', FLDATA_MAGIC, 0, GCM_FLDATA_MIN_LEN, fldata_kdf),
+)
+GCM_TAG_READ = max(len(l.magic) for l in GCM_LAYOUTS)
+_PLAIN_LAYOUT = GcmLayout('', b'', GCM_SALT_LEN, GCM_MIN_LEN, gcm_kdf_params)
+
+def gcm_layout(head):
+    """The GcmLayout a file starting with head is in, or None (untagged)."""
+    head = bytes(head[:GCM_TAG_READ])
+    for lay in GCM_LAYOUTS:
+        if head[:len(lay.magic)] == lay.magic:
+            return lay
+    return None
+
+def tagged_layout(path):
+    """The tagged layout of the file at path, or None. A tagged file is
+    always AES-GCM, whatever its length, and never the ECB format."""
+    hit = _V2_HEAD_CACHE.get(path)
+    if hit is None:
+        try:
+            with open(long_path(path), 'rb') as fh:
+                hit = gcm_layout(fh.read(GCM_TAG_READ)) or False
+        except OSError:
+            hit = False
+        _V2_HEAD_CACHE[path] = hit
+    return hit or None
+
+def is_tagged_gcm(path):
+    return tagged_layout(path) is not None
+
+def is_micro_v2(path):
+    lay = tagged_layout(path)
+    return lay is not None and lay.magic == V2_MAGIC
+
+def is_fldata(path):
+    lay = tagged_layout(path)
+    return lay is not None and lay.magic == FLDATA_MAGIC
+
+def gcm_file(path, size):
+    """True when the file at path, size bytes, could be a whole GCM file
+    in the layout its first bytes name."""
+    if size is None:
+        return False
+    lay = tagged_layout(path)
+    return size >= (lay.min_len if lay else GCM_MIN_LEN)
 
 def _gcm_password(key_string):
-    # Java's PBKDF2WithHmacSHA256 feeds the char[] in as UTF-8.
+    # Java's PBKDF2WithHmacSHA256/512 feeds the char[] in as UTF-8.
     return key_string.encode('utf-8', 'replace')
 
 def gcm_kdf(key_string, salt):
-    return hashlib.pbkdf2_hmac('sha256', _gcm_password(key_string), bytes(salt), GCM_KDF_ITERS, 32)
+    kdf = gcm_kdf_params(salt)
+    return hashlib.pbkdf2_hmac(kdf.hash, _gcm_password(key_string), kdf.salt, kdf.iters, 32)
 
 def _kdf_remember(key_string, salt, dk):
-    _KDF_CACHE[(key_string, bytes(salt))] = dk
+    _KDF_CACHE[(key_string, gcm_kdf_params(salt))] = dk
     if len(_KDF_CACHE) > GCM_KDF_CACHE_CAP:
         _KDF_CACHE.popitem(last=False)
 
 def gcm_derive_key(key_string, salt):
     """PBKDF2 is the expensive part of every GCM file, so a derived key is
     kept once proved and reused by the later write pass."""
-    dk = _KDF_CACHE.get((key_string, bytes(salt)))
+    dk = _KDF_CACHE.get((key_string, gcm_kdf_params(salt)))
     if dk is None:
         dk = gcm_kdf(key_string, salt)
         _kdf_remember(key_string, salt, dk)
@@ -1543,20 +1666,42 @@ def _read_exact(fh, n):
         buf.extend(part)
     return bytes(buf)
 
+def gcm_prefix_len(head):
+    """Bytes before the salt (or, with no salt in the file, the IV): the
+    tag of a tagged format, or nothing."""
+    lay = gcm_layout(head)
+    return len(lay.magic) if lay else 0
+
+def _layout_of(head):
+    return gcm_layout(head) or _PLAIN_LAYOUT
+
+def gcm_split(data):
+    """(kdf, iv, body, tag) of a whole GCM file held in memory."""
+    lay = _layout_of(data)
+    pre = len(lay.magic)
+    if len(data) < lay.min_len:
+        raise ValueError('too short to be an AES-GCM file (%d bytes)' % len(data))
+    salt = data[pre:pre + lay.salt_len]
+    iv_at = pre + lay.salt_len
+    body = iv_at + GCM_IV_LEN
+    return (lay.kdf(salt), data[iv_at:body], data[body:-GCM_TAG_LEN], data[-GCM_TAG_LEN:])
+
 def gcm_header(path):
-    """(size, salt, iv, tag) for a GCM-shaped file. Raises OSError or
-    ValueError."""
+    """(size, kdf, iv, tag) for a GCM-shaped file, kdf a GcmKdf for the
+    format the file is in. Raises OSError or ValueError."""
     with open(long_path(path), 'rb') as fh:
         fh.seek(0, 2)
         size = fh.tell()
-        if size < GCM_MIN_LEN:
-            raise ValueError('too short to be an AES-GCM file (%d bytes)' % size)
         fh.seek(0)
-        salt = _read_exact(fh, GCM_SALT_LEN)
+        lay = _layout_of(_read_exact(fh, GCM_TAG_READ))
+        if size < lay.min_len:
+            raise ValueError('too short to be an AES-GCM file (%d bytes)' % size)
+        fh.seek(len(lay.magic))
+        salt = _read_exact(fh, lay.salt_len)
         iv = _read_exact(fh, GCM_IV_LEN)
         fh.seek(size - GCM_TAG_LEN)
         tag = _read_exact(fh, GCM_TAG_LEN)
-    return (size, salt, iv, tag)
+    return (size, lay.kdf(salt), iv, tag)
 
 def gcm_stream(path, size, iv, tag, dk, keep=True, sink=None):
     """Run GCM over the file body under derived key dk. Returns
@@ -1568,10 +1713,12 @@ def gcm_stream(path, size, iv, tag, dk, keep=True, sink=None):
         _init_backend()
     ctx = _gcm_new(dk, iv, tag)
     out = [] if keep else None
-    remaining = size - GCM_OVERHEAD
     try:
         with open(long_path(path), 'rb') as fh:
-            fh.seek(GCM_SALT_LEN + GCM_IV_LEN)
+            lay = _layout_of(_read_exact(fh, GCM_TAG_READ))
+            body = len(lay.magic) + lay.salt_len + GCM_IV_LEN
+            remaining = size - body - GCM_TAG_LEN
+            fh.seek(body)
             while remaining > 0:
                 chunk = _read_exact(fh, min(GCM_READ_CHUNK, remaining))
                 if not chunk:
@@ -1622,7 +1769,7 @@ def decrypt_file(path, key_string, verify=True, scheme='ecb'):
     """scheme: 'ecb' (original !micro), 'gcm' (newer !micro), or 'auto'
     (GCM first when the file is long enough, then ECB if the length allows
     it). Returns (plaintext, verified, error)."""
-    if scheme == 'gcm':
+    if scheme == 'gcm' or is_tagged_gcm(path):
         return _decrypt_gcm(path, key_string)
     if scheme == 'auto':
         size = file_size(path)
@@ -1660,10 +1807,17 @@ PRUNE_DIRS = {'$recycle.bin', 'system volume information', 'winsxs', '$windows.~
 # user folder called Dev, Run or Recovery further down is still searched.
 PRUNE_ROOT_DIRS = {'windows', 'recovery', 'proc', 'sys', 'dev', 'run', 'snap'}
 
+def strip_ext(name):
+    low = name.lower()
+    for e in EXTS:
+        if low.endswith(e):
+            return name[:-len(e)]
+    return name
+
 def is_encrypted_name(name):
     # Windows names are case-insensitive, and copies made through other
     # tools can come back as .CRYPTEDMICRO.
-    return name.lower().endswith(EXT)
+    return name.lower().endswith(EXTS)
 
 def candidate_roots():
     roots = []
@@ -2168,29 +2322,155 @@ def get_model():
         MODEL = KeyModel()
     return MODEL
 
+# The bot's own command text, wherever it survives in a dump: the Discord
+# message JSON ("content":"!micro KEY"), the command string, its log line.
+# Its argument is the key, so these are tried before anything else. The
+# argument runs to a quote, backslash or control byte; bytes 0x80 and up are
+# kept for UTF-8 (network buffers) or Latin-1 (Java's compact strings).
+_SCAV_CMD8 = re.compile(b'!(?:un)?micro[ \\t]+([\\x20\\x21\\x23-\\x5b\\x5d-\\x7e\\x80-\\xff]{1,96})')
+_SCAV_CMD16 = re.compile(b'!\\x00(?:u\\x00n\\x00)?m\\x00i\\x00c\\x00r\\x00o\\x00(?:[ \\t]\\x00)+((?:[\\x20\\x21\\x23-\\x5b\\x5d-\\x7e\\xa0-\\xff]\\x00|[\\x00-\\xff][\\x01-\\x24]){1,96})')
+
+def _scav_decode8(raw):
+    try:
+        return raw.decode('utf-8')
+    except UnicodeDecodeError:
+        return raw.decode('latin-1')
+
+def _scav_wordlike(text):
+    """Non-ASCII text from a dump is only a candidate when every non-ASCII
+    character is a Latin letter: random binary decodes to anything, and on
+    the GCM files each candidate costs a full key stretch."""
+    import unicodedata
+    for ch in text:
+        o = ord(ch)
+        if o < 0x80:
+            if o < 0x20 or o == 0x7f:
+                return False
+        elif o > 0x24f or not unicodedata.category(ch).startswith('L'):
+            return False
+    return True
+
+def _scav_map(path):
+    """The file's bytes for re: a read-only memory map, so a pagefile or
+    hibernation file of many gigabytes is not read into memory."""
+    import mmap
+    fh = open(long_path(path), 'rb')
+    try:
+        if os.fstat(fh.fileno()).st_size == 0:
+            fh.close()
+            return (None, b'')
+        return (fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ))
+    except (OSError, ValueError):
+        data = fh.read()
+        fh.close()
+        return (None, data)
+
+def scavenge_command_keys(paths):
+    """Keys typed after !micro / !unmicro anywhere in the dumps, in the
+    order found. Each argument is given whole, and its first word."""
+    out = []
+    for path in paths:
+        try:
+            fh, data = _scav_map(path)
+        except OSError:
+            continue
+        try:
+            found = [_scav_decode8(m.group(1)) for m in _SCAV_CMD8.finditer(data)]
+            for m in _SCAV_CMD16.finditer(data):
+                raw = m.group(1)
+                try:
+                    found.append(raw.decode('utf-16le'))
+                except UnicodeDecodeError:
+                    continue
+        finally:
+            if hasattr(data, 'close'):
+                data.close()
+            if fh is not None:
+                fh.close()
+        for arg in found:
+            arg = arg.strip()
+            for cand in (arg, arg.split()[0] if arg else ''):
+                if cand and cand not in out and _scav_wordlike(cand):
+                    out.append(cand)
+    return out
+
 def iter_scavenged(paths, min_len=4, max_len=48):
     seen = BoundedSeen()
     ascii_run = re.compile(b'[\\x20-\\x7e]{%d,}' % min_len)
-    utf16_run = re.compile(b'(?:[\\x20-\\x7e]\\x00){%d,}' % min_len)
+    mixed_run = re.compile(b'[\\x20-\\x7e\\x80-\\xff]{%d,}' % min_len)
+    has_high = re.compile(b'[\\x80-\\xff]')
+    utf16_run = re.compile(b'(?:[\\x20-\\x7e]\\x00|[\\xa0-\\xff]\\x00|[\\x00-\\xff][\\x01-\\x02]){%d,}' % min_len)
 
-    def emit(text):
+    def keep(tok, checked):
+        if checked:
+            return True
+        # Non-ASCII from a dump must look like a typed word: letters (up to
+        # Latin Extended-A, which has the Turkish ones), digits and - _ .
+        # only, at least half of it ASCII with two ASCII letters, so binary
+        # that happens to decode stays out.
+        if not _scav_wordlike(tok):
+            return False
+        n_ascii = n_alpha = 0
+        for ch in tok:
+            o = ord(ch)
+            if o < 0x80:
+                n_ascii += 1
+                if ch.isalpha():
+                    n_alpha += 1
+                elif not (ch.isdigit() or ch in '-_.'):
+                    return False
+            elif o > 0x17f:
+                return False
+        if 2 * n_ascii < len(tok) or n_alpha < 2:
+            return False
+        # Typed words keep one case (sifre, SIFRE, Sifre); decoded noise
+        # mixes them at random.
+        letters = [ch for ch in tok if ch.isalpha()]
+        if len(letters) < 3:
+            return False
+        rest = letters[1:]
+        return all(ch.islower() for ch in rest) or all(ch.isupper() for ch in letters)
+
+    def emit(text, checked=True):
+        text = text.strip()
+        # A short run with spaces may be the whole key ('gizli anahtar').
+        if min_len <= len(text) <= max_len and ' ' in text and text not in seen and keep(text, checked):
+            seen.add(text)
+            yield text
         for tok in re.split('\\s+', text):
-            if min_len <= len(tok) <= max_len and tok not in seen:
+            if min_len <= len(tok) <= max_len and tok not in seen and keep(tok, checked):
                 seen.add(tok)
                 yield tok
+    for key in scavenge_command_keys(paths):
+        if key not in seen:
+            seen.add(key)
+            yield key
     for path in paths:
         try:
-            with open(long_path(path), 'rb') as fh:
-                data = fh.read()
+            fh, data = _scav_map(path)
         except OSError:
             continue
-        for m in ascii_run.finditer(data):
-            yield from emit(m.group().decode('ascii', 'ignore'))
-        for m in utf16_run.finditer(data):
-            try:
-                yield from emit(m.group().decode('utf-16le'))
-            except Exception:
-                continue
+        try:
+            for m in ascii_run.finditer(data):
+                yield from emit(m.group().decode('ascii', 'ignore'))
+            for m in mixed_run.finditer(data):
+                raw = m.group()
+                if has_high.search(raw):
+                    # Bytes that are not UTF-8 split the run, so a word next
+                    # to binary still comes through.
+                    for part in raw.decode('utf-8', 'replace').split('\ufffd'):
+                        if len(part) >= min_len:
+                            yield from emit(part, checked=False)
+            for m in utf16_run.finditer(data):
+                try:
+                    yield from emit(m.group().decode('utf-16le'), checked=False)
+                except UnicodeDecodeError:
+                    continue
+        finally:
+            if hasattr(data, 'close'):
+                data.close()
+            if fh is not None:
+                fh.close()
 
 def build_plan(brute=False, deep=False, dumb=False, extra=None, wordlist=None, scavenged=None, dumb_min_len=1, dumb_max_len=None, dumb_charset='turkish'):
     plan = []
@@ -2211,6 +2491,49 @@ def build_plan(brute=False, deep=False, dumb=False, extra=None, wordlist=None, s
         for length in range(dumb_min_len, hi + 1):
             plan.append(('structural brute len=%d' % length, lambda L=length, A=alpha: get_model().gen_dumb_len(L, alphabet=A)))
     return plan
+
+def gen_strings_from(alpha, length, start=0):
+    """Every string of length characters over alpha, in itertools.product
+    order, from index start on. Starting mid-way costs nothing, so a
+    resumed run does not have to replay what it already tried."""
+    n = len(alpha)
+    left = n ** length - start
+    if length < 1 or left <= 0:
+        return
+    idx = []
+    x = start
+    for _ in range(length):
+        idx.append(x % n)
+        x //= n
+    idx.reverse()
+    cur = [alpha[i] for i in idx]
+    while left:
+        yield ''.join(cur)
+        left -= 1
+        j = length - 1
+        while j >= 0:
+            idx[j] += 1
+            if idx[j] < n:
+                cur[j] = alpha[idx[j]]
+                break
+            idx[j] = 0
+            cur[j] = alpha[0]
+            j -= 1
+
+class GcmBruteTier(object):
+    """Plan factory for one 'GCM brute len=N' tier. Called with the index
+    to start from; size is the number of candidates in the tier."""
+
+    def __init__(self, length, alpha):
+        self.length = length
+        self.alpha = list(alpha)
+        self.size = len(self.alpha) ** length
+
+    def __call__(self, start=0):
+        return gen_strings_from(self.alpha, self.length, start)
+
+def gcm_brute_tiers(alpha, min_len=1, max_len=GCM_BRUTE_MAX_LEN):
+    return [('%s%d' % (GCM_BRUTE_PREFIX, n), GcmBruteTier(n, alpha)) for n in range(max(1, min_len), max_len + 1)]
 
 def probe_size_bounds():
     """(floor, ceiling) in bytes for the files used as key probes. A large
@@ -2601,7 +2924,7 @@ def gcm_probe_order(files):
     least PROBE_MIN_BYTES first where there are any, spread across sizes and
     across folders (see select_probes). At most GCM_ROTATE_FILES are
     returned, which is as many as any tier uses."""
-    cands = [(s, p) for s, p in ((file_size(p), p) for p in files) if gcm_shaped(s)]
+    cands = [(s, p) for s, p in ((file_size(p), p) for p in files) if gcm_file(p, s)]
     if not cands:
         return []
     lo, hi = probe_size_bounds()
@@ -2622,18 +2945,33 @@ def _gcm_probe(path):
         else:
             with open(long_path(path), 'rb') as fh:
                 data = fh.read()
-            if len(data) < GCM_MIN_LEN:
-                raise ValueError('too short to be an AES-GCM file')
-            hit = (data[:GCM_SALT_LEN], data[GCM_SALT_LEN:GCM_SALT_LEN + GCM_IV_LEN], data[GCM_SALT_LEN + GCM_IV_LEN:-GCM_TAG_LEN], data[-GCM_TAG_LEN:])
+            hit = gcm_split(data)
         _GCM_PROBE_CACHE[path] = hit
         if len(_GCM_PROBE_CACHE) > GCM_PROBE_CACHE_CAP:
             _GCM_PROBE_CACHE.popitem(last=False)
     return hit
 
-def _gcm_worker_init():
+def _gcm_kdf_state():
+    """The key-stretch settings a worker process must match: round counts,
+    the MICRO_V2 salt mask and the FLDATAV1 salt (which --fldata-salt can
+    replace). On Windows a worker starts as a new process and imports the
+    module afresh, so without these it would use the built-in values."""
+    return (GCM_KDF_ITERS, V2_KDF_ITERS, V2_SALT_MASK, FLDATA_KDF_ITERS, FLDATA_SALT)
+
+def _apply_gcm_kdf_state(state):
+    global GCM_KDF_ITERS, V2_KDF_ITERS, V2_SALT_MASK, FLDATA_KDF_ITERS, FLDATA_SALT
+    if state is not None:
+        GCM_KDF_ITERS, V2_KDF_ITERS, V2_SALT_MASK, FLDATA_KDF_ITERS, FLDATA_SALT = state
+
+def _gcm_worker_init(state=None):
     _ignore_sigint()
+    _apply_gcm_kdf_state(state)
     if BACKEND is None:
         _init_backend(False)
+
+def _gcm_map_init(state=None):
+    _ignore_sigint()
+    _apply_gcm_kdf_state(state)
 
 def _gcm_probe_opens(path, dk):
     """True when derived key dk passes the probe file's full GCM tag."""
@@ -2676,14 +3014,50 @@ def _gcm_verify_chunk(job):
             break
     return hits
 
+# A GPU chunk is split into this many parts, so the GPU stretches the next
+# part while the CPU checks the tags of the one before: the GPU never waits
+# on the tag checks. Chunks smaller than GCM_GPU_PIPE_MIN are one part.
+GCM_GPU_PIPE_PARTS = 4
+GCM_GPU_PIPE_MIN = 4096
+
+def _gpu_derive_ahead(gpu, parts, salt):
+    """Yields (part, derived keys) for each part in order, with the next
+    part already being derived on the GPU, in a thread, while the caller
+    works on this one. The OpenCL calls release the GIL, so the thread runs
+    alongside the tag checks. A GPU error is raised at the part it hit."""
+    import threading
+    results = [None] * len(parts)
+
+    def run(i):
+        try:
+            results[i] = (True, gpu.derive_keys(parts[i], [salt] * len(parts[i])))
+        except BaseException as e:
+            results[i] = (False, e)
+    t = threading.Thread(target=run, args=(0,), daemon=True)
+    t.start()
+    try:
+        for i in range(len(parts)):
+            t.join()
+            ok, val = results[i]
+            if not ok:
+                raise val
+            if i + 1 < len(parts):
+                t = threading.Thread(target=run, args=(i + 1,), daemon=True)
+                t.start()
+            yield (parts[i], val)
+    finally:
+        # A caller that stops early waits for the launch under way, which
+        # cannot be cancelled, so nothing touches the GPU after this returns.
+        t.join()
+
 def _gcm_gpu_chunk(gpu, chunk, probe_paths, pool, workers, should_stop=None):
     """sweep_gcm's chunk with the PBKDF2 on the GPU. Same result as
     _gcm_worker_chunk: a guess that opens a probe is not tried on the next.
     Every derived key is still checked against the full tag on the CPU,
-    across the pool, in waves. Returns (hits, carry): when should_stop()
-    turns true between waves, the checks end there and carry holds every
-    guess of the chunk that has not opened a probe, to be tried again in
-    full, so a pause loses nothing."""
+    across the pool, in waves, while the GPU derives the next part. Returns
+    (hits, carry): when should_stop() turns true between waves, the checks
+    end there and carry holds every guess of the chunk that has not opened a
+    probe, to be tried again in full, so a pause loses nothing."""
     hits = []
     left = list(chunk)
     wave = max(1, workers) * GCM_GPU_VERIFY_WAVE
@@ -2694,20 +3068,27 @@ def _gcm_gpu_chunk(gpu, chunk, probe_paths, pool, workers, should_stop=None):
             salt = gcm_header(path)[1]
         except (OSError, ValueError):
             continue
-        pairs = list(zip(left, gpu.derive_keys(left, salt)))
+        n = GCM_GPU_PIPE_PARTS if len(left) >= GCM_GPU_PIPE_MIN else 1
+        step = (len(left) + n - 1) // n
         opened = set()
-        for w in range(0, len(pairs), wave):
-            if should_stop is not None and should_stop():
-                opened.update((h[0] for h in hits))
-                return (hits, [c for c in chunk if c not in opened])
-            batch = pairs[w:w + wave]
-            if pool:
-                parts = pool.map(_gcm_verify_chunk, [(path, salt, batch[i::workers]) for i in range(workers)])
-            else:
-                parts = [_gcm_verify_chunk((path, salt, batch))]
-            for part in parts:
-                hits.extend(part)
-                opened.update((h[0] for h in part))
+        ahead = _gpu_derive_ahead(gpu, [left[i:i + step] for i in range(0, len(left), step)], salt)
+        try:
+            for part, dks in ahead:
+                pairs = list(zip(part, dks))
+                for w in range(0, len(pairs), wave):
+                    if should_stop is not None and should_stop():
+                        opened.update((h[0] for h in hits))
+                        return (hits, [c for c in chunk if c not in opened])
+                    batch = pairs[w:w + wave]
+                    if pool:
+                        parts = pool.map(_gcm_verify_chunk, [(path, salt, batch[i::workers]) for i in range(workers)])
+                    else:
+                        parts = [_gcm_verify_chunk((path, salt, batch))]
+                    for got in parts:
+                        hits.extend(got)
+                        opened.update((h[0] for h in got))
+        finally:
+            ahead.close()
         left = [c for c in left if c not in opened]
     return (hits, [])
 
@@ -2746,31 +3127,119 @@ def _fmt_duration(secs):
         return '%.0f seconds' % secs
     if secs < 5400:
         return '%.0f minutes' % (secs / 60.0)
-    return '%.1f hours' % (secs / 3600.0)
+    if secs < 172800:
+        return '%.1f hours' % (secs / 3600.0)
+    if secs < 63115200:
+        return '%.1f days' % (secs / 86400.0)
+    return '%s years' % fmt_count(secs / 31557600.0)
 
-def sweep_gcm(files, plan, workers=1, limit=None, quiet=False, probed=None, gpu=None):
+def _gcm_ckpt_sig(order, tiers):
+    """Identifies one GCM search: the probe files' key-stretch inputs and
+    the plan, alphabet included. A checkpoint from any other search (other
+    files, a later pass over the files still closed, another --charset) does
+    not match and is ignored."""
+    h = hashlib.blake2b(digest_size=8)
+    for path in order:
+        try:
+            kdf = gcm_header(path)[1]
+        except (OSError, ValueError):
+            continue
+        h.update(('%s:%d:' % (kdf.hash, kdf.iters)).encode('ascii') + kdf.salt)
+    for name, factory in tiers:
+        h.update(name.encode('utf-8') + b'\0')
+        if isinstance(factory, GcmBruteTier):
+            h.update(''.join(factory.alpha).encode('utf-8') + b'\0')
+    return h.hexdigest()
+
+def _gcm_ckpt_load(path, sig):
+    """(tier name, candidates of it already checked, guesses tried) or
+    (None, 0, 0)."""
+    if not path:
+        return (None, 0, 0)
+    try:
+        import json
+        with open(long_path(path), 'r', encoding='utf-8') as fh:
+            d = json.load(fh)
+        if d.get('sig') == sig and d.get('kind') == 'gcm':
+            return (d.get('tier'), int(d['consumed']), int(d['tried']))
+    except Exception:
+        pass
+    return (None, 0, 0)
+
+def _gcm_ckpt_save(path, sig, tier_name, consumed, tried):
+    if not path:
+        return
+    try:
+        import json
+        tmp = path + '.tmp'
+        with open(long_path(tmp), 'w', encoding='utf-8') as fh:
+            json.dump({'kind': 'gcm', 'sig': sig, 'tier': tier_name, 'consumed': consumed, 'tried': tried, 'saved': time.strftime('%Y-%m-%d %H:%M:%S')}, fh)
+        os.replace(long_path(tmp), long_path(path))
+    except OSError:
+        pass
+
+def sweep_gcm(files, plan, workers=1, limit=None, quiet=False, probed=None, gpu=None, checkpoint=None):
     """Returns (found keys, guesses tried). probed, when given, is a set
     that collects every file a guess was actually checked against. gpu, a
-    GpuPBKDF2 that has passed its self-test, takes over the PBKDF2."""
+    GpuPBKDF2 that has passed its self-test, takes over the PBKDF2.
+    checkpoint, a file path, makes the 'GCM brute' tiers resumable: the
+    position is saved as the sweep goes and picked up again by the same
+    search, and the tiers before it are not repeated."""
     order = gcm_probe_order(files)
     if not order:
         return ([], 0)
     if probed is None:
         probed = set()
-    tiers = [(n, f) for n, f in plan if n in GCM_TIERS]
+    tiers = [(n, f) for n, f in plan if n in GCM_TIERS or n.startswith(GCM_BRUTE_PREFIX)]
+    sig = _gcm_ckpt_sig(order, tiers) if checkpoint else None
+    resume_tier, resume_at, resume_tried = _gcm_ckpt_load(checkpoint, sig)
+    if resume_tier not in [n for n, _ in tiers] or not resume_tier.startswith(GCM_BRUTE_PREFIX):
+        resume_tier, resume_at, resume_tried = (None, 0, 0)
+    elif not quiet:
+        STATUS.say('  Resuming the AES-GCM search from %s: %s at %s, %s guesses already tried.' % (checkpoint, plain_method(resume_tier), fmt_count(resume_at), fmt_count(resume_tried)))
     _gcm_worker_init()
-    pool = _make_pool(workers, _gcm_worker_init)
+    pool = _make_pool(workers, _gcm_worker_init, (_gcm_kdf_state(),))
     first_seen = BoundedSeen()
-    tried = 0
+    tried = resume_tried
     t0 = time.time()
+    rate_from = tried
     chunk_size = cpu_chunk = max(1, workers) * 4
     if gpu is not None:
         chunk_size = max(chunk_size, gpu.batch)
     carry = []
+    skipping = resume_tier is not None
+    # (tier, candidates fully checked, tried) of the brute tier under way,
+    # written out on the way out however the sweep ends, Ctrl+C included.
+    ckpt_state = None
+    # Speed of the brute tiers, for the time estimates, from full chunks
+    # only: a GPU launch takes as long for a few guesses as for a whole
+    # batch, so a short tier or a partial chunk says nothing about it.
+    brute_full = [0, 0.0]
+    brute_sizes = {f.length: f.size for _, f in tiers if isinstance(f, GcmBruteTier)}
+
+    def brute_rate():
+        return brute_full[0] / brute_full[1] if brute_full[0] and brute_full[1] > 0 else 0.0
+
+    def brute_eta(length, left):
+        """(keys a second, seconds left in this length, seconds left up to
+        the longest length, that length), or None before any speed is known."""
+        rate = brute_rate()
+        if rate <= 0:
+            return None
+        later = sum(sz for n, sz in brute_sizes.items() if n > length)
+        return (rate, left / rate, (left + later) / rate, max(brute_sizes))
     try:
         for name, factory in tiers:
+            if skipping:
+                if name != resume_tier:
+                    continue
+                skipping = False
+            brute = name.startswith(GCM_BRUTE_PREFIX)
             tier_start = tried
             found = []
+            start_at = resume_at if brute and name == resume_tier else 0
+            consumed = start_at
+            last_save = time.time()
             if name in GCM_ROTATE_TIERS:
                 # Bounded and small, so it is listed once and replayed
                 # against each further pair of files.
@@ -2782,10 +3251,20 @@ def sweep_gcm(files, plan, workers=1, limit=None, quiet=False, probed=None, gpu=
             probes = []
             STATUS.method(tiers.index((name, factory)) + 1, len(tiers))
             for r in range(rounds):
-                probes = order[r * GCM_PROBES:(r + 1) * GCM_PROBES]
+                probes = order[:GCM_BRUTE_PROBES] if brute else order[r * GCM_PROBES:(r + 1) * GCM_PROBES]
                 if not probes:
                     break
-                gen = iter(cands) if cands is not None else factory()
+                eta_said = False
+                if brute:
+                    gen = factory(start_at)
+                    if not quiet:
+                        est = brute_eta(factory.length, factory.size - start_at)
+                        eta = (', roughly %s at this machine\'s speed' % _fmt_duration(est[1])) if est else ''
+                        STATUS.say('  Trying %s: %s keys%s.' % (plain_method(name), fmt_count(factory.size - start_at), eta))
+                        STATUS.say('  Press Ctrl+C at any time to pause.')
+                        eta_said = est is not None
+                else:
+                    gen = iter(cands) if cands is not None else factory()
                 seen = first_seen if r == 0 else BoundedSeen()
                 if name == 'recovered key variants' and not quiet:
                     gen = list(gen)
@@ -2798,19 +3277,30 @@ def sweep_gcm(files, plan, workers=1, limit=None, quiet=False, probed=None, gpu=
                     # Guesses a pause cut short come first, already in seen.
                     chunk, carry = (carry[:chunk_size], carry[chunk_size:])
                     for cand in gen if len(chunk) < chunk_size else ():
-                        if not cand or cand in seen:
+                        if brute:
+                            # Every string here is new, and a seen set over
+                            # billions of them would only cost memory.
+                            consumed += 1
+                        elif not cand or cand in seen:
                             continue
-                        seen.add(cand)
+                        else:
+                            seen.add(cand)
                         chunk.append(cand)
                         if len(chunk) >= chunk_size:
                             break
                     if limit:
-                        chunk = chunk[:max(0, limit - tried)]
+                        over = len(chunk) - max(0, limit - tried)
+                        if over > 0:
+                            if brute:
+                                carry = chunk[len(chunk) - over:] + carry
+                            chunk = chunk[:len(chunk) - over]
                     if not chunk:
                         break
                     probed.update(probes)
                     hits = None
                     cut = []
+                    chunk_t0 = time.time()
+                    full = len(chunk) >= chunk_size
                     if gpu is not None:
                         try:
                             hits, cut = _gcm_gpu_chunk(gpu, chunk, probes, pool, workers, should_stop=lambda: STATUS.pause_requested)
@@ -2825,18 +3315,38 @@ def sweep_gcm(files, plan, workers=1, limit=None, quiet=False, probed=None, gpu=
                     elif hits is None:
                         hits = _gcm_worker_chunk((chunk, probes))
                     tried += len(chunk) - len(cut)
+                    if brute and full and not cut:
+                        brute_full[0] += len(chunk)
+                        brute_full[1] += time.time() - chunk_t0
                     carry = cut + carry
                     for cand, _path, salt, dk in hits:
                         _kdf_remember(cand, salt, dk)
                         if cand not in found:
                             found.append(cand)
+                    # The saved position never passes a chunk with a hit, so
+                    # a run resumed from it finds that key again.
+                    if brute and not found and checkpoint:
+                        ckpt_state = (name, consumed - len(carry), tried)
+                        if time.time() - last_save >= GCM_CKPT_EVERY_SECS:
+                            _gcm_ckpt_save(checkpoint, sig, *ckpt_state)
+                            last_save = time.time()
+                    if brute and not eta_said and not quiet:
+                        est = brute_eta(factory.length, factory.size - (consumed - len(carry)))
+                        if est:
+                            eta_said = True
+                            STATUS.say('  At %s keys a second: about %s more for this length, %s for every length up to %s characters.' % (fmt_count(est[0]), _fmt_duration(est[1]), _fmt_duration(est[2]), est[3]))
+                            if not checkpoint and est[2] > 3600:
+                                STATUS.say('  Add --checkpoint FILE so a stopped run can resume instead of starting over.')
                     if not quiet:
-                        STATUS.progress(name, tried, tried / max(time.time() - t0, 0.001), gcm=True)
+                        STATUS.progress(name, tried, (tried - rate_from) / max(time.time() - t0, 0.001), gcm=True)
                     STATUS.check_pause()
                     if found or (limit and tried >= limit):
                         break
                 if found or (limit and tried >= limit):
                     break
+            if brute and not found and checkpoint:
+                ckpt_state = (name, consumed - len(carry), tried)
+                _gcm_ckpt_save(checkpoint, sig, *ckpt_state)
             if not quiet:
                 spread = ''
                 if cands is not None and rounds > 1:
@@ -2848,6 +3358,8 @@ def sweep_gcm(files, plan, workers=1, limit=None, quiet=False, probed=None, gpu=
             if limit and tried >= limit:
                 return ([], tried)
     finally:
+        if ckpt_state is not None:
+            _gcm_ckpt_save(checkpoint, sig, *ckpt_state)
         if pool:
             pool.terminate()
             pool.join()
@@ -2876,11 +3388,11 @@ def map_gcm_keys_to_files(files, keys, workers=1, quiet=False, gpu=None):
     One PBKDF2 per key per file, so this runs across the worker pool (or,
     with gpu, on the GPU, leaving only the tag checks to the pool), and the
     derived keys come back to be reused when the files are written."""
-    jobs = [(p, list(keys)) for p in files if gcm_shaped(file_size(p))]
+    jobs = [(p, list(keys)) for p in files if gcm_file(p, file_size(p))]
     mapping = {}
     if not jobs:
         return mapping
-    pool = _make_pool(min(workers, len(jobs)), _ignore_sigint)
+    pool = _make_pool(min(workers, len(jobs)), _gcm_map_init, (_gcm_kdf_state(),))
     done = 0
     t0 = time.time()
     # With the GPU the files go in slices, each slice's keys derived in one
@@ -2918,14 +3430,14 @@ def map_gcm_keys_to_files(files, keys, workers=1, quiet=False, gpu=None):
         mapping[k].sort(key=lambda p: order.get(p, 0))
     return mapping
 
-def find_all_gcm_keys(files, plan, workers=1, limit=None, quiet=False, max_passes=8, on_part=None, probed=None, later_plan=None, gpu=None):
+def find_all_gcm_keys(files, plan, workers=1, limit=None, quiet=False, max_passes=8, on_part=None, probed=None, later_plan=None, gpu=None, checkpoint=None):
     """on_part(mapping_part) is called as soon as each found key has been
     mapped, so a caller interrupted later still has every file matched so
     far. later_plan, when given, replaces plan once a key has opened
     files, so the files already opened are not held back behind a long
     search for the stragglers."""
     mapping = {}
-    remaining = [f for f in files if gcm_shaped(file_size(f))]
+    remaining = [f for f in files if gcm_file(f, file_size(f))]
     tried_total = 0
     passes = 0
     while remaining and passes < max_passes:
@@ -2948,7 +3460,7 @@ def find_all_gcm_keys(files, plan, workers=1, limit=None, quiet=False, max_passe
             else:
                 print('  %d file(s) are not opened by the key found so far. Looking for another key' % len(remaining))
                 print('  for them (some may have been locked with a different key):')
-        found, tried = sweep_gcm(remaining, pass_plan, workers=workers, limit=budget, quiet=quiet, probed=probed, gpu=gpu)
+        found, tried = sweep_gcm(remaining, pass_plan, workers=workers, limit=budget, quiet=quiet, probed=probed, gpu=gpu, checkpoint=checkpoint)
         tried_total += tried
         fresh = [k for k in found if k not in mapping]
         if not fresh:
@@ -3216,9 +3728,13 @@ class CLSession(object):
                 self.lib.clReleaseMemObject(b.handle)
                 b.handle = None
 
-    def run(self, name, n, *args):
+    def run(self, name, n, *args, **kw):
         """Launch kernel name over n work items and wait for it. args are
-        _CLBuffer objects or ctypes scalars (c_uint32, c_uint64)."""
+        _CLBuffer objects or ctypes scalars (c_uint32, c_uint64). round_to,
+        for kernels that skip work items past n, rounds the launch up to a
+        multiple of it: given an awkward n (6,658 = 2 x 3329) the driver can
+        only pick a tiny work group, and the launch runs several times
+        slower."""
         ct = self.ct
         if n <= 0:
             return
@@ -3234,7 +3750,8 @@ class CLSession(object):
                 self.cl.check(self.lib.clSetKernelArg(k, i, ct.sizeof(h), ct.byref(h)), 'clSetKernelArg')
             else:
                 self.cl.check(self.lib.clSetKernelArg(k, i, ct.sizeof(a), ct.byref(a)), 'clSetKernelArg')
-        gsize = (ct.c_size_t * 1)(int(n))
+        step = int(kw.get('round_to', 1))
+        gsize = (ct.c_size_t * 1)((int(n) + step - 1) // step * step)
         self.cl.check(self.lib.clEnqueueNDRangeKernel(self.queue, k, 1, None, gsize, None, 0, None, None), 'clEnqueueNDRangeKernel %s' % name)
         self.cl.check(self.lib.clFinish(self.queue), 'clFinish')
 
@@ -3468,21 +3985,24 @@ __constant uint K256[64] = {
     0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
     0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
 
-#define ROTR(x,n) (((x) >> (n)) | ((x) << (32 - (n))))
+#define ROTR(x,n) rotate((uint)(x), (uint)(32 - (n)))
 
 /* One SHA-256 compression of the 16 big-endian words w into st. */
 void sha256_block(uint* st, const uint* win){
     uint w[64];
+    #pragma unroll
     for(int i=0;i<16;i++) w[i] = win[i];
+    #pragma unroll
     for(int i=16;i<64;i++){
         uint s0 = ROTR(w[i-15],7) ^ ROTR(w[i-15],18) ^ (w[i-15] >> 3);
         uint s1 = ROTR(w[i-2],17) ^ ROTR(w[i-2],19) ^ (w[i-2] >> 10);
         w[i] = w[i-16] + s0 + w[i-7] + s1;
     }
     uint a=st[0],b=st[1],c=st[2],d=st[3],e=st[4],f=st[5],g=st[6],h=st[7];
+    #pragma unroll
     for(int i=0;i<64;i++){
-        uint t1 = h + (ROTR(e,6) ^ ROTR(e,11) ^ ROTR(e,25)) + ((e & f) ^ (~e & g)) + K256[i] + w[i];
-        uint t2 = (ROTR(a,2) ^ ROTR(a,13) ^ ROTR(a,22)) + ((a & b) ^ (a & c) ^ (b & c));
+        uint t1 = h + (ROTR(e,6) ^ ROTR(e,11) ^ ROTR(e,25)) + bitselect(g, f, e) + K256[i] + w[i];
+        uint t2 = (ROTR(a,2) ^ ROTR(a,13) ^ ROTR(a,22)) + bitselect(a, b, c ^ a);
         h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
     }
     st[0]+=a; st[1]+=b; st[2]+=c; st[3]+=d; st[4]+=e; st[5]+=f; st[6]+=g; st[7]+=h;
@@ -3591,10 +4111,167 @@ __kernel void pbkdf2_sha256_rounds(__global uint* state, const uint n, const uin
 # How long one rounds launch aims to take. Short enough to stay well clear
 # of a display watchdog (about 2 seconds on Windows), long enough that the
 # launch overhead does not count.
+# PBKDF2-HMAC-SHA512 for the MICRO_V2 files, laid out like the SHA-256
+# kernel above: per item state[32*gid + 0..7] inner pad state, 8..15 outer
+# pad state, 16..23 the last U, 24..31 the running XOR T, as 64-bit words.
+# Only the first 32 bytes of T are used (one PBKDF2 block, AES-256 key).
+_GPU_PBKDF2_SHA512_KERNEL = r'''
+__constant ulong K512[80] = {
+    0x428a2f98d728ae22UL,0x7137449123ef65cdUL,0xb5c0fbcfec4d3b2fUL,0xe9b5dba58189dbbcUL,0x3956c25bf348b538UL,
+    0x59f111f1b605d019UL,0x923f82a4af194f9bUL,0xab1c5ed5da6d8118UL,0xd807aa98a3030242UL,0x12835b0145706fbeUL,
+    0x243185be4ee4b28cUL,0x550c7dc3d5ffb4e2UL,0x72be5d74f27b896fUL,0x80deb1fe3b1696b1UL,0x9bdc06a725c71235UL,
+    0xc19bf174cf692694UL,0xe49b69c19ef14ad2UL,0xefbe4786384f25e3UL,0x0fc19dc68b8cd5b5UL,0x240ca1cc77ac9c65UL,
+    0x2de92c6f592b0275UL,0x4a7484aa6ea6e483UL,0x5cb0a9dcbd41fbd4UL,0x76f988da831153b5UL,0x983e5152ee66dfabUL,
+    0xa831c66d2db43210UL,0xb00327c898fb213fUL,0xbf597fc7beef0ee4UL,0xc6e00bf33da88fc2UL,0xd5a79147930aa725UL,
+    0x06ca6351e003826fUL,0x142929670a0e6e70UL,0x27b70a8546d22ffcUL,0x2e1b21385c26c926UL,0x4d2c6dfc5ac42aedUL,
+    0x53380d139d95b3dfUL,0x650a73548baf63deUL,0x766a0abb3c77b2a8UL,0x81c2c92e47edaee6UL,0x92722c851482353bUL,
+    0xa2bfe8a14cf10364UL,0xa81a664bbc423001UL,0xc24b8b70d0f89791UL,0xc76c51a30654be30UL,0xd192e819d6ef5218UL,
+    0xd69906245565a910UL,0xf40e35855771202aUL,0x106aa07032bbd1b8UL,0x19a4c116b8d2d0c8UL,0x1e376c085141ab53UL,
+    0x2748774cdf8eeb99UL,0x34b0bcb5e19b48a8UL,0x391c0cb3c5c95a63UL,0x4ed8aa4ae3418acbUL,0x5b9cca4f7763e373UL,
+    0x682e6ff3d6b2b8a3UL,0x748f82ee5defb2fcUL,0x78a5636f43172f60UL,0x84c87814a1f0ab72UL,0x8cc702081a6439ecUL,
+    0x90befffa23631e28UL,0xa4506cebde82bde9UL,0xbef9a3f7b2c67915UL,0xc67178f2e372532bUL,0xca273eceea26619cUL,
+    0xd186b8c721c0c207UL,0xeada7dd6cde0eb1eUL,0xf57d4f7fee6ed178UL,0x06f067aa72176fbaUL,0x0a637dc5a2c898a6UL,
+    0x113f9804bef90daeUL,0x1b710b35131c471bUL,0x28db77f523047d84UL,0x32caab7b40c72493UL,0x3c9ebe0a15c9bebcUL,
+    0x431d67c49c100d4cUL,0x4cc5d4becb3e42b6UL,0x597f299cfc657e2aUL,0x5fcb6fab3ad6faecUL,0x6c44198c4a475817UL};
+
+#define ROTR64(x,n) rotate((ulong)(x), (ulong)(64 - (n)))
+
+/* One SHA-512 compression of the 16 big-endian words win into st, with the
+   message schedule kept in a 16-word ring. Fully unrolled: every ring index
+   is then a constant, so the ring lives in registers instead of spilling to
+   memory, which is about half again the speed on an RTX 3060. */
+void sha512_block(ulong* st, const ulong* win){
+    ulong w[16];
+    #pragma unroll
+    for(int i=0;i<16;i++) w[i] = win[i];
+    ulong a=st[0],b=st[1],c=st[2],d=st[3],e=st[4],f=st[5],g=st[6],h=st[7];
+    #pragma unroll
+    for(int i=0;i<80;i++){
+        ulong wi;
+        if(i < 16){
+            wi = w[i];
+        } else {
+            ulong x = w[(i+1) & 15], y = w[(i+14) & 15];
+            ulong s0 = ROTR64(x,1) ^ ROTR64(x,8) ^ (x >> 7);
+            ulong s1 = ROTR64(y,19) ^ ROTR64(y,61) ^ (y >> 6);
+            wi = w[i & 15] + s0 + w[(i+9) & 15] + s1;
+            w[i & 15] = wi;
+        }
+        ulong t1 = h + (ROTR64(e,14) ^ ROTR64(e,18) ^ ROTR64(e,41)) + bitselect(g, f, e) + K512[i] + wi;
+        ulong t2 = (ROTR64(a,28) ^ ROTR64(a,34) ^ ROTR64(a,39)) + bitselect(a, b, c ^ a);
+        h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
+    }
+    st[0]+=a; st[1]+=b; st[2]+=c; st[3]+=d; st[4]+=e; st[5]+=f; st[6]+=g; st[7]+=h;
+}
+
+/* Byte-at-a-time SHA-512 for the per-item setup only. Inputs here are far
+   under 2^64 bits, so the high half of the 128-bit length is always zero. */
+typedef struct { ulong h[8]; ulong w[16]; uint n; ulong total; } sha5_ctx;
+
+void sha5_init(sha5_ctx* c){
+    c->h[0]=0x6a09e667f3bcc908UL; c->h[1]=0xbb67ae8584caa73bUL; c->h[2]=0x3c6ef372fe94f82bUL; c->h[3]=0xa54ff53a5f1d36f1UL;
+    c->h[4]=0x510e527fade682d1UL; c->h[5]=0x9b05688c2b3e6c1fUL; c->h[6]=0x1f83d9abfb41bd6bUL; c->h[7]=0x5be0cd19137e2179UL;
+    c->n = 0; c->total = 0;
+}
+
+void sha5_resume(sha5_ctx* c, const ulong* st, ulong done){
+    for(int i=0;i<8;i++) c->h[i] = st[i];
+    c->n = 0; c->total = done;
+}
+
+void sha5_byte(sha5_ctx* c, uchar b){
+    uint i = c->n;
+    if((i & 7) == 0) c->w[i >> 3] = 0;
+    c->w[i >> 3] |= ((ulong)b) << (56 - 8 * (i & 7));
+    c->n = i + 1;
+    c->total++;
+    if(c->n == 128){ sha512_block(c->h, c->w); c->n = 0; }
+}
+
+void sha5_final(sha5_ctx* c, ulong* out){
+    ulong bits = c->total * 8;
+    sha5_byte(c, 0x80);
+    while(c->n != 112) sha5_byte(c, 0);
+    for(int i=0;i<8;i++) sha5_byte(c, 0);
+    for(int i=7;i>=0;i--) sha5_byte(c, (uchar)(bits >> (8 * i)));
+    for(int i=0;i<8;i++) out[i] = c->h[i];
+}
+
+__kernel void pbkdf2_sha512_init(__global const uchar* pw, __global const uint* pw_off, __global const uint* pw_len,
+                                 __global const uchar* salt, __global const uint* salt_off, __global const uint* salt_len,
+                                 __global ulong* state, const uint n){
+    uint gid = get_global_id(0);
+    if(gid >= n) return;
+    uint po = pw_off[gid], pl = pw_len[gid];
+    uchar key[128];
+    for(int i=0;i<128;i++) key[i] = 0;
+    sha5_ctx c;
+    if(pl > 128){
+        ulong d[8];
+        sha5_init(&c);
+        for(uint i=0;i<pl;i++) sha5_byte(&c, pw[po + i]);
+        sha5_final(&c, d);
+        for(int i=0;i<64;i++) key[i] = (uchar)(d[i >> 3] >> (56 - 8 * (i & 7)));
+    } else {
+        for(uint i=0;i<pl;i++) key[i] = pw[po + i];
+    }
+    ulong ist[8], ost[8];
+    sha5_init(&c);
+    for(int i=0;i<128;i++) sha5_byte(&c, key[i] ^ 0x36);
+    for(int i=0;i<8;i++) ist[i] = c.h[i];
+    sha5_init(&c);
+    for(int i=0;i<128;i++) sha5_byte(&c, key[i] ^ 0x5c);
+    for(int i=0;i<8;i++) ost[i] = c.h[i];
+
+    ulong inner[8], u[8];
+    sha5_resume(&c, ist, 128);
+    uint so = salt_off[gid], sl = salt_len[gid];
+    for(uint i=0;i<sl;i++) sha5_byte(&c, salt[so + i]);
+    sha5_byte(&c, 0); sha5_byte(&c, 0); sha5_byte(&c, 0); sha5_byte(&c, 1);
+    sha5_final(&c, inner);
+    sha5_resume(&c, ost, 128);
+    for(int i=0;i<64;i++) sha5_byte(&c, (uchar)(inner[i >> 3] >> (56 - 8 * (i & 7))));
+    sha5_final(&c, u);
+
+    __global ulong* s = state + (ulong)gid * 32;
+    for(int i=0;i<8;i++){ s[i] = ist[i]; s[8+i] = ost[i]; s[16+i] = u[i]; s[24+i] = u[i]; }
+}
+
+/* Each further round is HMAC over the 64-byte previous U: with the pads
+   already hashed, one block for the inner hash and one for the outer
+   (128 + 64 bytes = 1536 bits each). */
+__kernel void pbkdf2_sha512_rounds(__global ulong* state, const uint n, const uint rounds){
+    uint gid = get_global_id(0);
+    if(gid >= n) return;
+    __global ulong* s = state + (ulong)gid * 32;
+    ulong ist[8], ost[8], u[8], t[8], w[16], st[8];
+    for(int i=0;i<8;i++){ ist[i] = s[i]; ost[i] = s[8+i]; u[i] = s[16+i]; t[i] = s[24+i]; }
+    for(int i=9;i<15;i++) w[i] = 0;
+    w[8] = 0x8000000000000000UL;
+    w[15] = 1536;
+    for(uint r=0;r<rounds;r++){
+        #pragma unroll
+        for(int i=0;i<8;i++){ w[i] = u[i]; st[i] = ist[i]; }
+        sha512_block(st, w);
+        #pragma unroll
+        for(int i=0;i<8;i++){ w[i] = st[i]; st[i] = ost[i]; }
+        sha512_block(st, w);
+        #pragma unroll
+        for(int i=0;i<8;i++){ u[i] = st[i]; t[i] ^= st[i]; }
+    }
+    for(int i=0;i<8;i++){ s[16+i] = u[i]; s[24+i] = t[i]; }
+}
+'''
+
 GPU_KDF_LAUNCH_SECS = 0.25
 
+# (init kernel, rounds kernel, bytes per state word) for each PBKDF2 hash
+# the GPU runs. The state is 32 words per item in both.
+_GPU_KDF_KERNELS = {'sha256': ('pbkdf2_sha256_init', 'pbkdf2_sha256_rounds', 4), 'sha512': ('pbkdf2_sha512_init', 'pbkdf2_sha512_rounds', 8)}
+
 class GpuPBKDF2(object):
-    """Batch PBKDF2-HMAC-SHA256 on an OpenCL device, for the GCM files."""
+    """Batch PBKDF2-HMAC-SHA256 and -SHA512 on an OpenCL device, for the
+    GCM files."""
 
     def __init__(self):
         self.cl = OpenCL()
@@ -3603,28 +4280,49 @@ class GpuPBKDF2(object):
             raise RuntimeError('no OpenCL GPU device found (NVIDIA or AMD drivers and an ICD must be installed)')
         self.device = devices[0]
         self.name = self.device.name
-        self.s = CLSession(self.cl, self.device, _GPU_PBKDF2_KERNEL)
+        self.s = CLSession(self.cl, self.device, _GPU_PBKDF2_KERNEL + _GPU_PBKDF2_SHA512_KERNEL)
         units = max(1, int(self.device.compute_units))
         if self.device.type & _CL_DEVICE_TYPE_GPU:
-            self.batch = units * 256
+            self.batch = units * 1024
         else:
             self.batch = units * 4
+        # Rounds per launch, tuned per hash so one launch takes about
+        # GPU_KDF_LAUNCH_SECS (a desktop GPU resets a kernel that runs long).
         self._rounds = 256
+        self._rounds_by_hash = {}
 
-    def derive(self, passwords, salts, iters=GCM_KDF_ITERS):
-        """32-byte PBKDF2-HMAC-SHA256 of each password (bytes) with the salt
+    def derive(self, passwords, salts, iters=GCM_KDF_ITERS, hash=GCM_KDF_HASH):
+        """32-byte PBKDF2-HMAC-<hash> of each password (bytes) with the salt
         at the same index; salts may also be a single salt for them all."""
+        if hash not in _GPU_KDF_KERNELS:
+            raise ValueError('no GPU kernel for PBKDF2-%s' % hash)
         if isinstance(salts, (bytes, bytearray)):
             salts = [bytes(salts)] * len(passwords)
         if len(salts) != len(passwords):
             raise ValueError('one salt per password')
         out = []
         for i in range(0, len(passwords), self.batch):
-            out.extend(self._derive_batch(passwords[i:i + self.batch], salts[i:i + self.batch], iters))
+            out.extend(self._derive_batch(passwords[i:i + self.batch], salts[i:i + self.batch], iters, hash))
         return out
 
-    def derive_keys(self, key_strings, salts, iters=GCM_KDF_ITERS):
-        return self.derive([_gcm_password(k) for k in key_strings], salts, iters)
+    def derive_keys(self, key_strings, salts):
+        """Derived keys for GCM key strings. salts is one GcmKdf (or bare
+        salt, the first GCM format) for them all, or one per key string; a
+        mixed list is split by hash and round count, one run per group."""
+        if isinstance(salts, (bytes, bytearray, GcmKdf)):
+            salts = [salts] * len(key_strings)
+        if len(salts) != len(key_strings):
+            raise ValueError('one salt per key string')
+        kdfs = [gcm_kdf_params(s) for s in salts]
+        groups = collections.OrderedDict()
+        for i, kdf in enumerate(kdfs):
+            groups.setdefault((kdf.hash, kdf.iters), []).append(i)
+        out = [None] * len(key_strings)
+        for (hash, iters), idx in groups.items():
+            got = self.derive([_gcm_password(key_strings[i]) for i in idx], [kdfs[i].salt for i in idx], iters, hash)
+            for i, dk in zip(idx, got):
+                out[i] = dk
+        return out
 
     @staticmethod
     def _packed(items):
@@ -3635,40 +4333,52 @@ class GpuPBKDF2(object):
             pos += len(b)
         return (b''.join((bytes(b) for b in items)), _u32(off), _u32(ln))
 
-    def _derive_batch(self, passwords, salts, iters):
+    def _derive_batch(self, passwords, salts, iters, hash=GCM_KDF_HASH):
         n = len(passwords)
         if n == 0:
             return []
         if iters < 1:
             raise ValueError('iters must be at least 1')
+        init_k, rounds_k, word = _GPU_KDF_KERNELS[hash]
+        # sha256 keeps using self._rounds, which the tests and self-test set.
+        per = self._rounds if hash == 'sha256' else self._rounds_by_hash.get(hash, 256)
         s = self.s
         bufs = [s.buffer(a) for a in self._packed(passwords) + self._packed(salts)]
-        state = s.buffer(size=n * 32 * 4)
+        state = s.buffer(size=n * 32 * word)
         try:
-            s.run('pbkdf2_sha256_init', n, *bufs + [state, _cl_u32(n)])
+            s.run(init_k, n, *bufs + [state, _cl_u32(n)], round_to=256)
             left = iters - 1
             while left > 0:
-                rounds = min(left, self._rounds)
+                rounds = min(left, per)
                 t0 = time.time()
-                s.run('pbkdf2_sha256_rounds', n, state, _cl_u32(n), _cl_u32(rounds))
+                s.run(rounds_k, n, state, _cl_u32(n), _cl_u32(rounds), round_to=256)
                 took = time.time() - t0
                 left -= rounds
-                if rounds == self._rounds:
+                if rounds == per:
                     scale = GPU_KDF_LAUNCH_SECS / max(took, 1e-4)
-                    self._rounds = int(max(16, min(1 << 20, self._rounds * min(4.0, max(0.25, scale)))))
-            words = struct.unpack('<%dI' % (n * 32), s.read(state, n * 32 * 4))
+                    per = int(max(16, min(1 << 20, per * min(4.0, max(0.25, scale)))))
+            raw = s.read(state, n * 32 * word)
         finally:
             s.release(state, *bufs)
-        return [struct.pack('>8I', *words[i * 32 + 24:i * 32 + 32]) for i in range(n)]
+            if hash == 'sha256':
+                self._rounds = per
+            else:
+                self._rounds_by_hash[hash] = per
+        if word == 4:
+            words = struct.unpack('<%dI' % (n * 32), raw)
+            return [struct.pack('>8I', *words[i * 32 + 24:i * 32 + 32]) for i in range(n)]
+        words = struct.unpack('<%dQ' % (n * 32), raw)
+        return [struct.pack('>4Q', *words[i * 32 + 24:i * 32 + 28]) for i in range(n)]
 
     def selftest(self):
-        """Every byte of the derived keys must equal hashlib.pbkdf2_hmac, over
-        passwords either side of the 64-byte HMAC block (so the pre-hash is
-        covered), non-ASCII key strings, random salts, round counts that
-        split across launches unevenly, and the full GCM round count."""
-        lens = [0, 1, 3, 31, 32, 33, 55, 56, 57, 63, 64, 65, 100, 127, 128, 129, 200, 1000]
+        """Every byte of the derived keys must equal hashlib.pbkdf2_hmac, for
+        both hashes, over passwords either side of the HMAC block (64 bytes
+        for SHA-256, 128 for SHA-512, so the pre-hash is covered), non-ASCII
+        key strings, random salts, round counts that split across launches
+        unevenly, and the full round count of each GCM format."""
+        lens = [0, 1, 3, 31, 32, 33, 55, 56, 57, 63, 64, 65, 100, 111, 112, 113, 127, 128, 129, 200, 1000]
         pws = [os.urandom(n) for n in lens]
-        pws += [_gcm_password(k) for k in ('Dev7', 'çğıöşü-ÇĞİÖŞÜ', 'дев7 €' * 9)]
+        pws += [_gcm_password(k) for k in ('Dev7', 'çğıöşü-ÇĞİÖŞÜ', 'дев7 €' * 9, 'дев7 €' * 19)]
         salts = [os.urandom(GCM_SALT_LEN) for _ in pws]
         saved = self._rounds
         for iters, step in ((1, 256), (2, 256), (1000, 7), (5003, 256)):
@@ -3678,11 +4388,23 @@ class GpuPBKDF2(object):
                 if d != hashlib.pbkdf2_hmac('sha256', p, s, iters, 32):
                     return False
         self._rounds = saved
+        saved = dict(self._rounds_by_hash)
+        for iters, step in ((1, 256), (2, 256), (1000, 7), (5003, 256)):
+            self._rounds_by_hash['sha512'] = step
+            got = self.derive(pws, salts, iters, hash='sha512')
+            for p, s, d in zip(pws, salts, got):
+                if d != hashlib.pbkdf2_hmac('sha512', p, s, iters, 32):
+                    return False
+        self._rounds_by_hash = saved
         full = [pws[1], pws[-1]]
         salt = os.urandom(GCM_SALT_LEN)
         got = self.derive(full, salt, GCM_KDF_ITERS)
         for p, d in zip(full, got):
             if d != hashlib.pbkdf2_hmac('sha256', p, salt, GCM_KDF_ITERS, 32):
+                return False
+        got = self.derive(full, salt, V2_KDF_ITERS, hash='sha512')
+        for p, d in zip(full, got):
+            if d != hashlib.pbkdf2_hmac('sha512', p, salt, V2_KDF_ITERS, 32):
                 return False
         return True
 
@@ -3716,7 +4438,7 @@ def init_gpu_gcm(quiet=False):
     return gpu
 
 def mirrored_path(out_root, src_path, flat=False):
-    base = os.path.basename(src_path)[:-len(EXT)]
+    base = strip_ext(os.path.basename(src_path))
     if flat:
         return os.path.join(out_root, base)
     p = os.path.abspath(os.path.dirname(src_path))
@@ -3817,9 +4539,9 @@ def main(argv=None):
             return code
 
 def run_once(argv):
-    ap = argparse.ArgumentParser(prog='unmicro.py', description='Decrypt files encrypted by the Dev7 / Micro ransomware (.cryptedmicro). Your encrypted files are never modified.', formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(prog='unmicro.py', description='Decrypt files encrypted by the Dev7 / Micro ransomware (.cryptedmicro, .crpyted). Your encrypted files are never modified.', formatter_class=argparse.RawDescriptionHelpFormatter)
     g_src = ap.add_argument_group('finding the files')
-    g_src.add_argument('--in', dest='src', help='encrypted file, or directory containing .cryptedmicro files')
+    g_src.add_argument('--in', dest='src', help='encrypted file, or directory containing .cryptedmicro or .crpyted files')
     g_src.add_argument('--auto', action='store_true', help='search every drive and user location for encrypted files')
     g_src.add_argument('--scan-root', action='append', default=[], help='extra root to search under --auto, repeatable')
     g_src.add_argument('--no-prune', action='store_true', help='do not skip system folders while scanning, much slower')
@@ -3843,12 +4565,19 @@ def run_once(argv):
     g_key.add_argument('--max-candidates', type=int, help='give up after this many guesses')
     g_key.add_argument('--dumb-brute', dest='dumb_brute', action='store_true', help='classic incremental brute force: every string from 1 character up to the longest recovered key, over the Turkish+English alphabet these operators type. Follows the structure of the known keys, not a dictionary. Exhaustive, so only the short lengths finish; it pauses and asks before a length that would take too long. Runs after --brute')
     g_key.add_argument('--charset', choices=('observed', 'turkish', 'full'), default='turkish', help="alphabet for --dumb-brute: 'observed' only the characters in the recovered keys, 'turkish' (default) adds Turkish and English lowercase and digits, 'full' adds uppercase too. Wider is more coverage but a much bigger search")
+    g_key.add_argument('--fldata-salt', dest='fldata_salt', metavar='HEX', help='the fixed PBKDF2 salt of the build that wrote the .crpyted (FLDATAV1) files, as hex, when it is not the one built in (%s)' % FLDATA_SALT.hex())
+    g_key.add_argument('--gcm-brute', dest='gcm_brute', action='store_true', help='also brute force the AES-GCM files (the older GCM format, MICRO_V2 and FLDATAV1/.crpyted): every string from --min-len to --max-len characters over --charset, after the other methods. Every guess costs a full PBKDF2 key stretch (750,000 rounds of SHA-512 for MICRO_V2, 150,000 for FLDATAV1), so even with --gpu this is slow past 4 characters; the time each length will take is printed before it starts. Add --checkpoint FILE so a long run can resume')
+    g_key.add_argument('--min-len', dest='min_len', type=int, default=1, metavar='N', help='shortest key length for --gcm-brute (default 1)')
+    g_key.add_argument('--max-len', dest='max_len', type=int, default=GCM_BRUTE_MAX_LEN, metavar='N', help='longest key length for --gcm-brute (default %d)' % GCM_BRUTE_MAX_LEN)
     g_key.add_argument('--scavenge', action='append', default=[], metavar='FILE', help='pull candidate keys out of an UNENCRYPTED dump (a memory image, pagefile, hibernation file, strings listing or implant log) and try them first. The key is a typed string and often survives there in the clear. Repeatable. Never point this at an encrypted file')
     g_key.add_argument('--checkpoint', metavar='FILE', help='save sweep progress to FILE and resume from it if it already exists, so an interrupted or --max-candidates stopped run continues instead of starting over')
     g_key.add_argument('--seen-cap', dest='seen_cap', type=int, metavar='N', help="cap each generator's duplicate-suppression set at N entries (default %d). Lower it on a low-memory machine" % SEEN_CAP)
     g_out = ap.add_argument_group('output')
     g_out.add_argument('--out', dest='dst', help='directory to write recovered files into')
     g_out.add_argument('--identify', action='store_true', help='only work out which key applies, write nothing')
+    g_out.add_argument('--in-place', dest='in_place', action='store_true', help='restore each verified file to where it was, under its old name, next to its encrypted copy. Nothing is overwritten (a different file already there keeps its name; the restored copy gets " (restored)"). The encrypted copies are left alone; a journal in the --out folder records every file. At the end you are asked whether the restored files work; only then are the encrypted copies moved into a zip, which is read back and checked before any of them is deleted. Files that cannot be verified still go to the --out folder')
+    g_out.add_argument('--archive-encrypted', dest='archive_journal', metavar='JOURNAL', help='the last step of --in-place on its own, for later: move the encrypted copies listed in this restore journal into a zip (checked before anything is deleted). No license needed')
+    g_out.add_argument('--archive-to', dest='archive_to', metavar='DIR', help='folder for the zip of encrypted copies (default: the folder the journal is in)')
     g_out.add_argument('--flat', action='store_true', help='write everything into one folder instead of mirroring paths')
     g_out.add_argument('--overwrite', action='store_true', help='overwrite instead of adding a numeric suffix')
     g_out.add_argument('--keep-unverified', action='store_true', help='also write files that failed verification, suffixed .UNVERIFIED')
@@ -3862,12 +4591,24 @@ def run_once(argv):
     g_out.add_argument('-y', '--yes', action='store_true', help='answer yes to prompts, such as continuing --dumb-brute into a long length. For unattended runs')
     ap.add_argument('--version', action='version', version='unmicro.py ' + VERSION)
     args = ap.parse_args(argv)
+    if args.fldata_salt:
+        try:
+            set_fldata_salt(bytes.fromhex(args.fldata_salt.strip()))
+        except ValueError:
+            ap.error('--fldata-salt must be hex, e.g. %s' % FLDATA_SALT.hex())
     STATUS.configure(quiet=args.quiet, verbose=args.verbose, identify=args.identify)
     RESULT.clear()
 
     # Routes that do not need a license, in order.
     if args.self_test:
         return self_test()
+
+    if args.archive_journal:
+        return run_archive(args.archive_journal, args.archive_to, quiet=args.quiet)
+    if args.in_place and args.identify:
+        ap.error('--in-place restores files; --identify writes nothing. Use one of them')
+    if args.in_place and args.overwrite:
+        ap.error('--in-place never overwrites a file; leave out --overwrite')
 
     if args.gpu_info:
         try:
@@ -3968,7 +4709,7 @@ def run_once(argv):
         files = collect(args.src, args.recursive or os.path.isdir(args.src))
     if not files:
         STATUS.live_done()
-        print('No %s files were found.' % EXT)
+        print('No %s files were found.' % ' or '.join(EXTS))
         if not args.auto and not args.file_list:
             print('Check that the location is right, or run the whole-machine search.')
         return 1
@@ -4029,6 +4770,14 @@ def run_once(argv):
         dumb_alpha = model.dumb_alphabet(args.charset)
         dumb_alpha_n = len(dumb_alpha)
         plan = build_plan(brute=args.brute, deep=args.deep, dumb=args.dumb_brute, extra=args.key, wordlist=wordlist, scavenged=args.scavenge, dumb_charset=args.charset)
+        if args.gcm_brute and not 1 <= args.min_len <= args.max_len:
+            print('--min-len and --max-len must be 1 or more, with --min-len no larger than --max-len.')
+            return 2
+        # The GCM files get the same plan plus, with --gcm-brute, the
+        # incremental brute over --charset. The ECB sweep never sees these.
+        gcm_brute = gcm_brute_tiers(dumb_alpha, args.min_len, args.max_len) if args.gcm_brute else []
+        gcm_plan = plan + gcm_brute
+        gcm_ckpt = args.checkpoint + '.gcm' if args.checkpoint else None
         workers = args.workers if args.workers and args.workers > 0 else os.cpu_count() or 1
         gpu = init_gpu(quiet=args.quiet) if args.gpu else None
         if gpu is not None and args.dumb_brute:
@@ -4048,7 +4797,7 @@ def run_once(argv):
             elif not args.quiet:
                 print('GPU brute self-test passed (on-device candidates match the CPU).')
         gcm_gpu = None
-        if args.gpu and any((gcm_shaped(sizes[f]) for f in files)):
+        if args.gpu and any((gcm_file(f, sizes[f]) for f in files)):
             gcm_gpu = init_gpu_gcm(quiet=args.quiet)
         gpu_active = gpu is not None
         gate_at = 5 * 10 ** 11 if gpu_active else 50000000
@@ -4082,6 +4831,8 @@ def run_once(argv):
             STATUS.say('Methods I will try, in order:')
             for i, label in enumerate(summarize_methods([n for n, _ in plan]), 1):
                 STATUS.say('  %d. %s' % (i, label))
+            if gcm_brute:
+                STATUS.say('  and for the AES-GCM files, every possible key of %d to %d characters (%s alphabet, %d characters)' % (args.min_len, args.max_len, args.charset, dumb_alpha_n))
             STATUS.say('Using %s.' % ('the GPU (%s)' % gpu.name if gpu is not None else '%d core(s)' % workers))
             routes = []
             if args.scavenge:
@@ -4116,7 +4867,7 @@ def run_once(argv):
         # Full-auto turns --brute on by itself. There, once a key has opened
         # files, the slow variant tier is not run for the stragglers, so a
         # double-click run gets to writing in minutes rather than an hour.
-        gcm_later = None if explicit_brute else [(n, f) for n, f in plan if n != 'recovered key variants']
+        gcm_later = None if explicit_brute else [(n, f) for n, f in gcm_plan if n != 'recovered key variants']
         interrupted = False
 
         def covered_now():
@@ -4127,24 +4878,40 @@ def run_once(argv):
         # A GCM file is salt+iv+data+tag, so its length is only a multiple of
         # 16 one time in sixteen; anything else cannot be the original ECB
         # format. Block-aligned files can be either, and are settled below.
-        gcm_only = [f for f in files if gcm_shaped(sizes[f]) and (not ecb_shaped(sizes[f]))]
-        ecb_cand = [f for f in files if ecb_shaped(sizes[f])]
+        # A MICRO_V2 file says what it is, so it is GCM at any length.
+        gcm_only = [f for f in files if gcm_file(f, sizes[f]) and (not ecb_shaped(sizes[f]) or is_tagged_gcm(f))]
+        ecb_cand = [f for f in files if ecb_shaped(sizes[f]) and not is_tagged_gcm(f)]
+        n_v2 = sum(1 for f in gcm_only if is_micro_v2(f))
+        n_fl = sum(1 for f in gcm_only if is_fldata(f))
         STATUS.start_search()
         STATUS.arm_pause(interactive)
         try:
             if gcm_only:
                 if not args.quiet:
                     STATUS.say('%s file(s) come from a newer, slower version of the attack. Each key' % fmt_count(len(gcm_only)))
-                    STATUS.say('test takes about a second on these, so only the quick methods are used on them.')
-                    STATUS.tech('%d file(s) are in the newer AES-256-GCM format (per-file salt and IV,' % len(gcm_only))
-                    STATUS.tech('PBKDF2-SHA256 with 600,000 rounds). Every guess costs a full key')
-                    STATUS.tech('stretch on these, so they get the supplied, recovered and variant keys;')
-                    STATUS.tech('the fitted model and structural brute are left to the older files.')
+                    if gcm_brute:
+                        STATUS.say('test takes about a second on these, so the brute force on them is slow.')
+                    else:
+                        STATUS.say('test takes about a second on these, so only the quick methods are used on them.')
+                    STATUS.tech('%d file(s) are in the newer AES-256-GCM format (per-file salt and IV),' % len(gcm_only))
+                    if len(gcm_only) - n_v2 - n_fl:
+                        STATUS.tech('  %d with PBKDF2-SHA256 at 600,000 rounds' % (len(gcm_only) - n_v2 - n_fl))
+                    if n_v2:
+                        STATUS.tech('  %d tagged MICRO_V2: PBKDF2-SHA512 at 750,000 rounds over a masked salt' % n_v2)
+                    if n_fl:
+                        STATUS.tech('  %d tagged FLDATAV1 (.crpyted): PBKDF2-SHA512 at 150,000 rounds over the build\'s fixed salt' % n_fl)
+                    STATUS.tech('Every guess costs a full key stretch on these, so they get the supplied,')
+                    if gcm_brute:
+                        STATUS.tech('recovered and variant keys, then the --gcm-brute lengths; the fitted')
+                        STATUS.tech('model and structural brute are left to the older files.')
+                    else:
+                        STATUS.tech('recovered and variant keys; the fitted model and structural brute are')
+                        STATUS.tech('left to the older files (add --gcm-brute to brute force these too).')
                     if gcm_gpu is not None:
                         STATUS.tech('The key stretch runs on the GPU (%s); the CPU checks every' % gcm_gpu.name)
                         STATUS.tech('derived key against the full GCM tag.')
                     STATUS.say()
-                gmap, gtried, _ = find_all_gcm_keys(gcm_only, plan, workers=workers, limit=args.max_candidates, quiet=args.quiet, max_passes=passes, on_part=lambda part: merge(part, 'gcm'), probed=probed, later_plan=gcm_later, gpu=gcm_gpu)
+                gmap, gtried, _ = find_all_gcm_keys(gcm_only, gcm_plan, workers=workers, limit=args.max_candidates, quiet=args.quiet, max_passes=passes, on_part=lambda part: merge(part, 'gcm'), probed=probed, later_plan=gcm_later, gpu=gcm_gpu, checkpoint=gcm_ckpt)
                 tried += gtried
                 merge(gmap, 'gcm')
                 aligned = [f for f in ecb_cand if gcm_shaped(sizes[f])]
@@ -4160,7 +4927,7 @@ def run_once(argv):
                     STATUS.tech('Original AES-ECB format, %d candidate file(s):' % len(ecb_cand))
             ecb_keys = []
             quick_plan = [(n, f) for n, f in plan if n in QUICK_TIERS]
-            late_gcm_plan = plan
+            late_gcm_plan = gcm_plan
             if ecb_cand and len(quick_plan) < len(plan) and (budget_left() is None or budget_left() > 0):
                 # Before any open-ended search, the quick tiers in both
                 # formats. One GCM file in sixteen is block-aligned, and
@@ -4182,19 +4949,19 @@ def run_once(argv):
                 ecb_cand = [f for f in ecb_cand if f not in done]
                 # Every block-aligned file left has had the quick tiers as
                 # GCM already, so only the rest of the plan remains for them.
-                late_gcm_plan = [(n, f) for n, f in plan if n not in QUICK_TIERS]
+                late_gcm_plan = [(n, f) for n, f in gcm_plan if n not in QUICK_TIERS]
             if ecb_cand and (budget_left() is None or budget_left() > 0):
                 emap, etried, eun = find_all_keys(ecb_cand, plan, workers=workers, limit=budget_left(), quiet=args.quiet, max_passes=passes, checkpoint=args.checkpoint, on_tier_start=gate, gpu=gpu, license_key=license_key, on_part=lambda part: merge(part, 'ecb'))
                 tried += etried
                 merge(emap, 'ecb')
                 ecb_keys.extend(k for k in emap if k not in ecb_keys)
-                leftover = [f for f in eun if gcm_shaped(sizes[f]) and f not in file_scheme]
+                leftover = [f for f in eun if gcm_file(f, sizes[f]) and f not in file_scheme]
             else:
                 leftover = []
             # The same typed key can be reused across both builds, so a key
             # the ECB search found is tried on every GCM file still closed.
             done = covered_now()
-            closed_gcm = [f for f in files if gcm_shaped(sizes[f]) and f not in done]
+            closed_gcm = [f for f in files if gcm_file(f, sizes[f]) and f not in done]
             if ecb_keys and closed_gcm:
                 if not args.quiet:
                     STATUS.tech('  trying the ECB key(s) on %d still-closed file(s) as AES-GCM' % len(closed_gcm))
@@ -4204,7 +4971,7 @@ def run_once(argv):
                 if not args.quiet:
                     STATUS.tech()
                     STATUS.tech('%d block-aligned file(s) did not open as AES-ECB; checking them as AES-GCM:' % len(leftover))
-                gmap, gtried, _ = find_all_gcm_keys(leftover, late_gcm_plan, workers=workers, limit=budget_left(), quiet=args.quiet, max_passes=passes, on_part=lambda part: merge(part, 'gcm'), probed=probed, later_plan=gcm_later, gpu=gcm_gpu)
+                gmap, gtried, _ = find_all_gcm_keys(leftover, late_gcm_plan, workers=workers, limit=budget_left(), quiet=args.quiet, max_passes=passes, on_part=lambda part: merge(part, 'gcm'), probed=probed, later_plan=gcm_later, gpu=gcm_gpu, checkpoint=gcm_ckpt)
                 tried += gtried
                 merge(gmap, 'gcm')
         except SearchAbort:
@@ -4246,7 +5013,7 @@ def run_once(argv):
             STATUS.live_done()
             STATUS.say()
             STATUS.say('No key opened any file (%s keys tried).' % fmt_count(tried))
-            n_gcm = sum((1 for f in files if gcm_shaped(sizes[f]) and (not ecb_shaped(sizes[f]))))
+            n_gcm = sum((1 for f in files if gcm_file(f, sizes[f]) and (not ecb_shaped(sizes[f]) or is_tagged_gcm(f))))
             if probed and len(probed) < n_gcm:
                 STATUS.tech('The AES-GCM guesses were checked against %d of the %d AES-GCM' % (len(probed), n_gcm))
                 STATUS.tech('file(s), picked from different folders and favouring files over 10 MB.')
@@ -4254,8 +5021,8 @@ def run_once(argv):
                 STATUS.tech('copy a few of them to a folder and run with --in on that folder.')
             STATUS.tech('The key is a string the operator typed. It is not derived from anything in')
             STATUS.tech('the file and cannot be read out of the ciphertext. AES-256 is not being attacked.')
-            any_ecb = any((ecb_shaped(sizes[f]) for f in files))
-            return report(2, locked=list(unmatched), stopped_early=stopped_early, next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb))
+            any_ecb = any((ecb_shaped(sizes[f]) and not is_tagged_gcm(f) for f in files))
+            return report(2, locked=list(unmatched), stopped_early=stopped_early, next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb, args.gcm_brute))
         STATUS.live_done()
         STATUS.say()
         for k, hits in mapping.items():
@@ -4271,11 +5038,25 @@ def run_once(argv):
         covered = set()
         for hits in mapping.values():
             covered.update(hits)
-        any_ecb = any((ecb_shaped(sizes.get(f)) for f in files))
+        any_ecb = any((ecb_shaped(sizes.get(f)) and not is_tagged_gcm(f) for f in files))
         return report(0, keys=list(mapping), covered=len(covered), locked=[f for f in files if f not in covered], stopped_early=stopped_early,
-                      next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb))
-    STATUS.stage(4, 'Recovering your files', 'Unlocking each file with the key found and checking the result. Your encrypted\nfiles are not changed; recovered files are saved to a new folder.')
+                      next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb, args.gcm_brute))
+    in_place = bool(getattr(args, 'in_place', False))
+    if in_place:
+        short = in_place_space_problems(sorted(set(p for hits in mapping.values() for p in hits)))
+        if short:
+            STATUS.say()
+            STATUS.say('Not enough free space to restore the files where they were:')
+            for d, need, free in short:
+                STATUS.say('    %s: needs about %s, has %s free' % (d, human_bytes(need), human_bytes(free)))
+            STATUS.say('Restoring into %s instead (another drive is best: --out D:\\recovered).' % os.path.abspath(args.dst))
+            in_place = False
+    if in_place:
+        STATUS.stage(4, 'Restoring your files', 'Unlocking each file with the key found and checking the result. Each checked\nfile goes back where it was, next to its encrypted copy, which is not changed.')
+    else:
+        STATUS.stage(4, 'Recovering your files', 'Unlocking each file with the key found and checking the result. Your encrypted\nfiles are not changed; recovered files are saved to a new folder.')
     os.makedirs(long_path(args.dst), exist_ok=True)
+    journal = RestoreJournal.create(args.dst) if in_place else None
     recovered = unverified = failed = 0
     failed_items = []
     n_write = len(set(p for hits in mapping.values() for p in hits))
@@ -4313,6 +5094,9 @@ def run_once(argv):
             scheme = 'auto' if forced else file_scheme.get(path, 'ecb')
             base = mirrored_path(args.dst, path, flat=args.flat)
             tmp = base + '.part'
+            ip_tmp = in_place_temp(path) if in_place else None
+            if ip_tmp and scheme == 'gcm':
+                tmp = ip_tmp
             pt = None
             try:
                 if scheme == 'gcm':
@@ -4320,7 +5104,7 @@ def run_once(argv):
                     # never has to fit in memory. The .part file only becomes
                     # the recovered file once the tag has verified.
                     try:
-                        os.makedirs(long_path(os.path.dirname(base) or '.'), exist_ok=True)
+                        os.makedirs(long_path(os.path.dirname(tmp) or '.'), exist_ok=True)
                         with open(long_path(tmp), 'wb') as fh:
                             err = gcm_decrypt_to(path, key_string, fh)
                     except OSError as e:
@@ -4348,6 +5132,26 @@ def run_once(argv):
                     out_len = len(pt)
                     head = pt[:_DETECT_HEAD]
                 label, canon = identify(head[:16])
+                if ip_tmp and verified and not forced:
+                    # Back where it was, under its old name; never over
+                    # another file. The name is the one the file had on this
+                    # machine, so extensions are not changed here.
+                    try:
+                        if pt is not None:
+                            tmp = ip_tmp
+                            with open(long_path(tmp), 'wb') as fh:
+                                fh.write(pt)
+                        entry = journal.place(path, tmp, label)
+                    except OSError as e:
+                        problem(path, 'cannot restore in place: %s' % e)
+                        failed += 1
+                        _remove_quietly(tmp)
+                        continue
+                    recovered += 1
+                    if not args.quiet and show_each:
+                        how = {'restored': 'Restored', 'already-there': 'Already there (same bytes)', 'renamed': 'Restored as'}[entry['status']]
+                        print('  %s: %s  (%s, %s)' % (how, entry['restored'] if entry['status'] == 'renamed' else os.path.basename(entry['restored']), label or 'unknown type', human_bytes(out_len)))
+                    continue
                 dest = base
                 fix = plan_extension_fix(dest, head) if args.fix_ext else None
                 if fix:
@@ -4408,10 +5212,412 @@ def run_once(argv):
         if any((s == 'gcm' for s in file_scheme.values())):
             STATUS.tech('For the newer AES-GCM files, verified means the 128-bit authentication tag')
             STATUS.tech('matched, which proves the key and every byte.')
-    any_ecb = any((ecb_shaped(sizes.get(f)) for f in files))
+    any_ecb = any((ecb_shaped(sizes.get(f)) and not is_tagged_gcm(f) for f in files))
     code = 0 if recovered or unverified else 3
-    return report(code, recovered=recovered, unverified=unverified, locked=leftover, failed=failed_items, keys=list(mapping),
-                  stopped_early=stopped_early, next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb) if leftover else None)
+    where = {}
+    if journal is not None and journal.entries:
+        where['out'] = 'their original folders' + (' (others in %s)' % args.dst if unverified or recovered > len(journal.entries) else '')
+    rc = report(code, recovered=recovered, unverified=unverified, locked=leftover, failed=failed_items, keys=list(mapping), **where,
+                stopped_early=stopped_early, next_step=next_step_hint(args.brute, args.dumb_brute, any_ecb, args.gcm_brute) if leftover else None)
+    if journal is not None:
+        journal.save()
+        finish_in_place(journal, args)
+    return rc
+
+def finish_in_place(journal, args):
+    """After a --in-place run: say what happened, then ask (on a terminal,
+    or the app's window) whether to move the encrypted copies into a zip."""
+    c = journal.counts()
+    if not journal.entries:
+        return
+    print()
+    print('Restored where they were: %s file(s)' % fmt_count(c['restored'] + c['renamed'] + c['already-there']))
+    if c['already-there']:
+        print('  %s were already there with the same contents' % fmt_count(c['already-there']))
+    if c['renamed']:
+        print('  %s were saved as "... (restored)" because a different file already had the name' % fmt_count(c['renamed']))
+    print('Restore journal: %s' % journal.path)
+    print('Your encrypted copies have not been changed, moved or deleted.')
+    print()
+    print('Open a few of the restored files now (photos, documents, anything important)')
+    print('and check they look right.')
+    interactive = bool(getattr(sys.stdin, 'isatty', lambda: False)()) and not args.yes
+    ans = ''
+    if interactive:
+        try:
+            ans = input(ARCHIVE_PROMPT).strip().lower()
+        except EOFError:
+            ans = ''
+    if ans in ('y', 'yes'):
+        print()
+        run_archive(journal.path, args.archive_to, quiet=args.quiet)
+        return
+    print('The encrypted copies are where they were. When you are happy with the restored')
+    print('files, this moves them into a zip (checked before anything is deleted):')
+    print('    %s' % ui_command_line(['--archive-encrypted', journal.path]))
+
+# ---------------------------------------------------------------------------
+# Restore in place (--in-place). Each file the key opens and that verifies
+# is written back next to its encrypted copy, under the name it had before
+# (the encrypted name minus the attack's extension). Nothing is overwritten:
+# a file already there with the same bytes counts as restored, a different
+# one keeps its name and the restored copy gets " (restored)". The encrypted
+# copies are not touched by the restore. A journal (JSON, in the output
+# folder) records every file. Only after the person says the restored files
+# work are the encrypted copies moved into a zip: written in full, read back
+# and hash-checked member by member, and only then deleted, each one only if
+# it has not changed since it was zipped. --archive-encrypted JOURNAL does
+# that step later, for someone who wants to check their files first.
+# ---------------------------------------------------------------------------
+RESTORE_JOURNAL_PREFIX = 'unmicro-restore-'
+RESTORE_PART_SUFFIX = '.unmicro-part'
+ARCHIVE_PREFIX = 'unmicro-encrypted-originals-'
+ARCHIVE_MANIFEST = 'unmicro-archive-manifest.json'
+ARCHIVE_PROMPT = 'Move the encrypted copies into a zip now? [y/N] '
+ARCHIVE_SPACE_MARGIN = 256 << 20
+RESTORED_STATUSES = ('restored', 'already-there', 'renamed')
+
+def _sha256_file(path, chunk=1 << 20):
+    h = hashlib.sha256()
+    with open(long_path(path), 'rb') as fh:
+        while True:
+            b = fh.read(chunk)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+def _fsync_path(path):
+    with open(long_path(path), 'rb+') as fh:
+        os.fsync(fh.fileno())
+
+def in_place_target(enc_path):
+    """Where the file stood before it was encrypted."""
+    enc_path = os.path.abspath(enc_path)
+    return os.path.join(os.path.dirname(enc_path), strip_ext(os.path.basename(enc_path)))
+
+def in_place_temp(enc_path):
+    """A hidden working file next to the target, on the same volume, so the
+    finished file is moved into place in one step."""
+    t = in_place_target(enc_path)
+    return os.path.join(os.path.dirname(t), '.' + os.path.basename(t) + RESTORE_PART_SUFFIX)
+
+def _place_new(src, dst):
+    """Move src to dst only if dst does not exist. A hard link fails on an
+    existing name on every platform, so no file is ever replaced; on a
+    volume without hard links (FAT, some network shares) it falls back to a
+    rename after checking the name is free."""
+    try:
+        os.link(long_path(src), long_path(dst))
+    except FileExistsError:
+        raise
+    except (OSError, AttributeError, NotImplementedError):
+        if os.path.lexists(long_path(dst)):
+            raise FileExistsError(dst)
+        os.rename(long_path(src), long_path(dst))
+        return
+    os.remove(long_path(src))
+
+def _volume_key(path):
+    probe = os.path.abspath(path)
+    while not os.path.exists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    try:
+        return os.stat(probe).st_dev
+    except OSError:
+        return probe
+
+def _free_bytes(path):
+    import shutil
+    probe = os.path.abspath(path)
+    while not os.path.exists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    return shutil.disk_usage(probe).free
+
+def in_place_space_problems(paths, margin=ARCHIVE_SPACE_MARGIN):
+    """[(folder, need, free)] for each volume that cannot hold the restored
+    copies of paths next to their encrypted ones. A restored file is never
+    larger than its encrypted copy, so that size is the bound."""
+    need = {}
+    where = {}
+    for p in paths:
+        d = os.path.dirname(os.path.abspath(p))
+        k = _volume_key(d)
+        need[k] = need.get(k, 0) + (file_size(p) or 0)
+        where.setdefault(k, d)
+    out = []
+    for k, n in need.items():
+        free = _free_bytes(where[k])
+        if free < n + margin:
+            out.append((where[k], n, free))
+    return out
+
+class RestoreJournal(object):
+    """Every file a --in-place run restored, saved as it goes so a run that
+    is cut short still leaves a record."""
+
+    def __init__(self, path, data):
+        self.path = path
+        self.data = data
+        self._dirty = 0
+
+    @classmethod
+    def create(cls, folder):
+        os.makedirs(long_path(folder), exist_ok=True)
+        stamp = time.strftime('%Y%m%d-%H%M%S')
+        path = unique_path(os.path.join(os.path.abspath(folder), '%s%s.json' % (RESTORE_JOURNAL_PREFIX, stamp)))
+        j = cls(path, {'format': 'unmicro-restore/1', 'version': VERSION, 'created': time.strftime('%Y-%m-%dT%H:%M:%S'),
+                       'entries': [], 'archives': []})
+        j.save()
+        return j
+
+    @classmethod
+    def load(cls, path):
+        import json
+        with open(long_path(path), 'r', encoding='utf-8') as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict) or data.get('format') != 'unmicro-restore/1':
+            raise ValueError('not an unmicro restore journal: %s' % path)
+        return cls(os.path.abspath(path), data)
+
+    @property
+    def entries(self):
+        return self.data['entries']
+
+    def save(self):
+        import json
+        tmp = self.path + '.tmp'
+        with open(long_path(tmp), 'w', encoding='utf-8') as fh:
+            json.dump(self.data, fh, indent=1, ensure_ascii=False)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(long_path(tmp), long_path(self.path))
+        self._dirty = 0
+
+    def note(self, entry):
+        self.entries.append(entry)
+        self._dirty += 1
+        if self._dirty >= 25:
+            self.save()
+
+    def place(self, enc_path, tmp, label=None):
+        """Move the finished, verified tmp into the encrypted file's old
+        name. Returns the entry recorded."""
+        enc_path = os.path.abspath(enc_path)
+        target = in_place_target(enc_path)
+        _fsync_path(tmp)
+        digest = _sha256_file(tmp)
+        size = os.path.getsize(long_path(tmp))
+        st = os.stat(long_path(enc_path))
+        status = 'restored'
+        dest = target
+        if os.path.lexists(long_path(target)):
+            same = (os.path.isfile(long_path(target)) and os.path.getsize(long_path(target)) == size
+                    and _sha256_file(target) == digest)
+            if same:
+                _remove_quietly(tmp)
+                status = 'already-there'
+            else:
+                status = 'renamed'
+                dest = None
+        else:
+            try:
+                _place_new(tmp, target)
+            except FileExistsError:
+                status = 'renamed'
+                dest = None
+        if dest is None:
+            stem, ext = os.path.splitext(target)
+            while True:
+                dest = unique_path(stem + ' (restored)' + ext)
+                try:
+                    _place_new(tmp, dest)
+                    break
+                except FileExistsError:
+                    continue
+        entry = {'encrypted': enc_path, 'encrypted_size': st.st_size, 'encrypted_mtime_ns': st.st_mtime_ns,
+                 'restored': dest, 'restored_size': size, 'restored_sha256': digest, 'status': status,
+                 'type': label, 'archive': None, 'deleted': False}
+        self.note(entry)
+        return entry
+
+    def counts(self):
+        c = collections.Counter(e['status'] for e in self.entries)
+        return c
+
+def archive_member_name(enc_path):
+    """The encrypted file's full path as a folder path inside the zip
+    (C:\\Users\\a\\x.jpg.crpyted -> C/Users/a/x.jpg.crpyted), so every
+    member is unique and says where it came from."""
+    p = os.path.abspath(enc_path)
+    drive, rest = os.path.splitdrive(p)
+    drive = drive.replace(':', '').replace('\\', '').replace('/', '')
+    parts = [x for x in re.split(r'[\\/]+', rest) if x]
+    return '/'.join(([drive] if drive else []) + parts)
+
+def archive_encrypted(journal, archive_dir=None, say=print):
+    """Move the encrypted copies of restored files into verified zip(s).
+    Returns (deleted, kept, zips, problems). Nothing is deleted unless its
+    zip was written, read back and every member hash-checked."""
+    import zipfile
+    archive_dir = os.path.abspath(archive_dir or os.path.dirname(journal.path))
+    os.makedirs(long_path(archive_dir), exist_ok=True)
+    problems = []
+    todo = []
+    for e in journal.entries:
+        if e.get('status') not in RESTORED_STATUSES or e.get('deleted'):
+            continue
+        enc, rest = e['encrypted'], e['restored']
+        if not os.path.isfile(long_path(enc)):
+            problems.append((enc, 'the encrypted copy is no longer there'))
+            continue
+        if not rest or not os.path.isfile(long_path(rest)):
+            problems.append((enc, 'its restored copy is missing (%s), so the encrypted copy is kept' % rest))
+            continue
+        if os.path.getsize(long_path(rest)) != e['restored_size'] or _sha256_file(rest) != e['restored_sha256']:
+            # Edited and saved since: it opened, which is the point, but say so.
+            e['restored_changed'] = True
+        todo.append(e)
+    if not todo:
+        return (0, 0, [], problems)
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    zips = []
+    deleted = kept = 0
+    part = 0
+    while todo:
+        budget = _free_bytes(archive_dir) - ARCHIVE_SPACE_MARGIN
+        batch, used = [], 0
+        for e in todo:
+            n = os.path.getsize(long_path(e['encrypted']))
+            if used + n > budget:
+                continue
+            batch.append(e)
+            used += n
+        if not batch:
+            need = min(os.path.getsize(long_path(e['encrypted'])) for e in todo)
+            problems.append((archive_dir, 'not enough free space for the zip: %s free, %s needed for the next file. '
+                             'Free some space or choose another folder with --archive-to' % (human_bytes(max(0, budget)), human_bytes(need))))
+            break
+        part += 1
+        name = '%s%s%s.zip' % (ARCHIVE_PREFIX, stamp, '' if (part == 1 and len(batch) == len(todo)) else '-part%02d' % part)
+        zpath = unique_path(os.path.join(archive_dir, name))
+        ztmp = zpath + '.part'
+        added = {}
+        manifest = []
+        try:
+            with zipfile.ZipFile(long_path(ztmp), 'w', zipfile.ZIP_STORED, allowZip64=True) as z:
+                for e in batch:
+                    enc = e['encrypted']
+                    arc = archive_member_name(enc)
+                    st = os.stat(long_path(enc))
+                    h = hashlib.sha256()
+                    info = zipfile.ZipInfo(arc, date_time=time.localtime(st.st_mtime)[:6] if st.st_mtime >= 315532800 else (1980, 1, 1, 0, 0, 0))
+                    info.compress_type = zipfile.ZIP_STORED
+                    with open(long_path(enc), 'rb') as src, z.open(info, 'w', force_zip64=True) as dst:
+                        while True:
+                            b = src.read(1 << 20)
+                            if not b:
+                                break
+                            h.update(b)
+                            dst.write(b)
+                    added[enc] = (arc, h.hexdigest(), st.st_size, st.st_mtime_ns)
+                    manifest.append({'path': enc, 'member': arc, 'size': st.st_size, 'sha256': h.hexdigest(), 'restored': e['restored']})
+                import json
+                z.writestr(ARCHIVE_MANIFEST, json.dumps({'format': 'unmicro-archive/1', 'journal': journal.path, 'files': manifest}, indent=1, ensure_ascii=False))
+            _fsync_path(ztmp)
+            os.replace(long_path(ztmp), long_path(zpath))
+        except (OSError, zipfile.BadZipFile, ValueError) as ex:
+            _remove_quietly(ztmp)
+            problems.append((archive_dir, 'could not write the zip: %s. Nothing was deleted' % ex))
+            break
+        # Read it back: the zip's own CRCs, then each member's SHA-256
+        # against what was read from the encrypted file as it went in.
+        bad = None
+        try:
+            with zipfile.ZipFile(long_path(zpath), 'r') as z:
+                if z.testzip() is not None:
+                    bad = 'a member failed its CRC check'
+                for enc, (arc, digest, size, _) in added.items():
+                    if bad:
+                        break
+                    info = z.getinfo(arc)
+                    h = hashlib.sha256()
+                    with z.open(info) as fh:
+                        while True:
+                            b = fh.read(1 << 20)
+                            if not b:
+                                break
+                            h.update(b)
+                    if info.file_size != size or h.hexdigest() != digest:
+                        bad = 'member %s does not match the file it was made from' % arc
+        except (OSError, zipfile.BadZipFile, KeyError) as ex:
+            bad = str(ex)
+        if bad:
+            problems.append((zpath, 'the zip did not verify (%s). Nothing was deleted; the zip is left for inspection' % bad))
+            break
+        zips.append(zpath)
+        journal.data['archives'].append({'zip': zpath, 'files': len(added), 'bytes': used, 'created': time.strftime('%Y-%m-%dT%H:%M:%S')})
+        for e in batch:
+            enc = e['encrypted']
+            arc, digest, size, mtime_ns = added[enc]
+            e['archive'] = zpath
+            e['archive_member'] = arc
+            e['encrypted_sha256'] = digest
+            try:
+                st = os.stat(long_path(enc))
+            except OSError:
+                kept += 1
+                continue
+            if (st.st_size, st.st_mtime_ns) != (size, mtime_ns):
+                problems.append((enc, 'changed after it was zipped, so it was kept'))
+                kept += 1
+                continue
+            try:
+                os.remove(long_path(enc))
+            except OSError as ex:
+                problems.append((enc, 'could not be deleted (%s); it is in the zip as well' % ex))
+                kept += 1
+                continue
+            e['deleted'] = True
+            deleted += 1
+        journal.save()
+        done = set(id(e) for e in batch)
+        todo = [e for e in todo if id(e) not in done]
+    journal.save()
+    return (deleted, kept, zips, problems)
+
+def run_archive(journal_path, archive_dir=None, quiet=False):
+    """--archive-encrypted: the archive step on its own. Returns an exit code."""
+    try:
+        journal = RestoreJournal.load(journal_path)
+    except (OSError, ValueError) as e:
+        print('Could not read the restore journal: %s' % e)
+        return 1
+    n = sum(1 for e in journal.entries if e.get('status') in RESTORED_STATUSES and not e.get('deleted'))
+    if not n:
+        print('Every encrypted copy in this journal has already been archived (or none was restored).')
+        return 0
+    print('Moving %s encrypted file(s) into a zip in %s.' % (fmt_count(n), os.path.abspath(archive_dir or os.path.dirname(journal.path))))
+    print('Each one is deleted only after the zip has been read back and checked.')
+    deleted, kept, zips, problems = archive_encrypted(journal, archive_dir)
+    for z in zips:
+        print('  Zip: %s' % z)
+    print('Encrypted copies moved into the zip: %s' % fmt_count(deleted))
+    if kept:
+        print('Encrypted copies left where they were: %s (see below)' % fmt_count(kept))
+    for p, why in problems:
+        print('  NOTE: %s: %s' % (p, why))
+    changed = sum(1 for e in journal.entries if e.get('restored_changed'))
+    if changed:
+        print('%s restored file(s) were edited since they were restored; their encrypted copies are in the zip too.' % fmt_count(changed))
+    print('Journal: %s' % journal.path)
+    return 0 if deleted and not problems else (3 if problems else 0)
 
 # ---------------------------------------------------------------------------
 # Interactive setup. Run with no arguments on a terminal, the tool asks what
@@ -4579,7 +5785,7 @@ def ui_new_state():
     return {'where': 'machine', 'paths': [], 'level': 'standard', 'keys': [], 'wordlist': None, 'scavenge': [],
             'model': False, 'structural': False, 'deep': False, 'gpu': False, 'checkpoint': None,
             'workers': None, 'flat': False, 'overwrite': False, 'keep_unverified': False, 'strict': False,
-            'no_fix_ext': False, 'identify': False, 'out': None}
+            'no_fix_ext': False, 'identify': False, 'in_place': False, 'out': None}
 
 def ui_build_argv(st):
     """The argument list main() would take for the answers in st."""
@@ -4630,7 +5836,9 @@ def ui_build_argv(st):
             a.append(flag)
     if st['identify']:
         a.append('--identify')
-    elif st['out'] and st['out'] != DEFAULT_OUT_DIR:
+    elif st.get('in_place'):
+        a.append('--in-place')
+    if not st['identify'] and st['out'] and st['out'] != DEFAULT_OUT_DIR:
         a += ['--out', st['out']]
     return a
 
@@ -4677,7 +5885,7 @@ def ui_preview(st):
     if bad:
         print('%d of them %s damaged (empty, cut short or zero-filled) and will be set aside.' % (len(bad), 'looks' if len(bad) == 1 else 'look'))
     if not files:
-        print('Nothing here ends in %s. Go back and check the location.' % EXT)
+        print('Nothing here ends in %s. Go back and check the location.' % ' or '.join(EXTS))
         return
     if not st['identify']:
         out = st['out'] or DEFAULT_OUT_DIR
@@ -4790,10 +5998,11 @@ OUTPUT_OPTIONS = [('Only find the key, write nothing', ''),
                   ('Overwrite files that already exist', ''),
                   ('Also write files that failed verification', 'marked .UNVERIFIED'),
                   ('Never write anything that failed verification', ''),
-                  ('Do not correct swapped file extensions', '')]
+                  ('Do not correct swapped file extensions', ''),
+                  ('Put restored files back where they were', 'keeps the encrypted copies; asks before zipping them')]
 
 def ui_step_options(st):
-    picked = [n for n, key in ((1, 'identify'), (2, 'flat'), (3, 'overwrite'), (4, 'keep_unverified'), (5, 'strict'), (6, 'no_fix_ext')) if st[key]]
+    picked = [n for n, key in ((1, 'identify'), (2, 'flat'), (3, 'overwrite'), (4, 'keep_unverified'), (5, 'strict'), (6, 'no_fix_ext'), (7, 'in_place')) if st[key]]
     while True:
         chosen = ui_choose_many('Output options (optional). Pick any that apply, or press Enter to keep the defaults.', OUTPUT_OPTIONS, picked,
                                 'The defaults are safe: files are recovered into a new folder, mirrored paths, and extension mix-ups are repaired.')
@@ -4801,12 +6010,19 @@ def ui_step_options(st):
             print('Options 4 and 5 contradict each other. Pick one.')
             picked = chosen
             continue
+        if 7 in chosen and (1 in chosen or 3 in chosen):
+            print('Option 7 restores files and never overwrites anything, so it cannot go with 1 or 3.')
+            picked = chosen
+            continue
         break
-    for n, key in ((1, 'identify'), (2, 'flat'), (3, 'overwrite'), (4, 'keep_unverified'), (5, 'strict'), (6, 'no_fix_ext')):
+    for n, key in ((1, 'identify'), (2, 'flat'), (3, 'overwrite'), (4, 'keep_unverified'), (5, 'strict'), (6, 'no_fix_ext'), (7, 'in_place')):
         st[key] = n in chosen
 
 def ui_step_out(st):
     if st['identify']:
+        return
+    if st.get('in_place'):
+        st['out'] = ui_ask_text('Folder for the restore journal, the zip of encrypted copies, and any file that could not be checked', st['out'] or DEFAULT_OUT_DIR)
         return
     st['out'] = ui_ask_text('Folder to save recovered files into', st['out'] or DEFAULT_OUT_DIR)
 
