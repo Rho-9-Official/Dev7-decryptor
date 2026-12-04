@@ -2,7 +2,22 @@
 
 All notable changes to unmicro, the Dev7 / Micro (`.cryptedmicro`) decryptor.
 
-## Unreleased (5.2.0)
+## 5.2.0
+
+### Changed
+- **One more recovered operator key**, seen with the OctopusWarrior build;
+  the sealed list grows from 114 to 115.
+- **License key.** 5.1.2 was never published, so this build is sealed under
+  the same key as the current public release (5.1.1); the 5.1.2 key does not
+  open it.
+
+### Tested
+- Against the bot's own `.crpyted` output from a lab run: 14 of 14 files
+  open and verify under the operator's key (files of 0 bytes to 3.9 MB, and
+  each matches the original's SHA-256 where one was recorded), a wrong key is
+  refused, and `--in-place` plus `--archive-encrypted` ran end to end.
+- `--self-test` and `--list-keys` under the key; the old key refused; the
+  test suite with the key.
 
 ### Added
 - **`--scavenge` finds the `!micro` key in a dump of the bot first.** In the
