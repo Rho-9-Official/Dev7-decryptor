@@ -123,7 +123,11 @@ class Placement(FlBase):
         self.assertEqual(short[0][1], os.path.getsize(enc))
 
     def test_member_name(self):
-        self.assertEqual(unmicro.archive_member_name('/home/u/a b/x.jpg.crpyted'), 'home/u/a b/x.jpg.crpyted')
+        # On Windows a rooted path without a drive gets the current one
+        # (D:\home\...), which becomes the first folder of the member name.
+        drive = os.path.splitdrive(os.path.abspath(os.sep))[0].replace(':', '')
+        want = (drive + '/' if drive else '') + 'home/u/a b/x.jpg.crpyted'
+        self.assertEqual(unmicro.archive_member_name('/home/u/a b/x.jpg.crpyted'), want)
 
 
 class Archive(Placement):

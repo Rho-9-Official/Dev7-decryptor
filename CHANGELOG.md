@@ -19,6 +19,16 @@ All notable changes to unmicro, the Dev7 / Micro (`.cryptedmicro`) decryptor.
 - `--self-test` and `--list-keys` under the key; the old key refused; the
   test suite with the key.
 
+### Fixed
+- **Worker processes on Windows use the same key stretch as the main
+  process.** Windows starts each worker as a new process, so the workers
+  used the built-in FLDATAV1 salt even when `--fldata-salt` gave another,
+  and a key under that salt could not be found with more than one core.
+  The pools now pass the round counts, the MICRO_V2 salt mask and the
+  FLDATAV1 salt to every worker.
+- Two tests that failed only on Windows: the worker test (same cause) and
+  the zip member-name test, which now expects the drive letter Windows adds.
+
 ### Added
 - **`--scavenge` finds the `!micro` key in a dump of the bot first.** In the
   lab the OctopusWarrior bot's memory still held the Discord message

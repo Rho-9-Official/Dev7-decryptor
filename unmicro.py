@@ -2951,10 +2951,27 @@ def _gcm_probe(path):
             _GCM_PROBE_CACHE.popitem(last=False)
     return hit
 
-def _gcm_worker_init():
+def _gcm_kdf_state():
+    """The key-stretch settings a worker process must match: round counts,
+    the MICRO_V2 salt mask and the FLDATAV1 salt (which --fldata-salt can
+    replace). On Windows a worker starts as a new process and imports the
+    module afresh, so without these it would use the built-in values."""
+    return (GCM_KDF_ITERS, V2_KDF_ITERS, V2_SALT_MASK, FLDATA_KDF_ITERS, FLDATA_SALT)
+
+def _apply_gcm_kdf_state(state):
+    global GCM_KDF_ITERS, V2_KDF_ITERS, V2_SALT_MASK, FLDATA_KDF_ITERS, FLDATA_SALT
+    if state is not None:
+        GCM_KDF_ITERS, V2_KDF_ITERS, V2_SALT_MASK, FLDATA_KDF_ITERS, FLDATA_SALT = state
+
+def _gcm_worker_init(state=None):
     _ignore_sigint()
+    _apply_gcm_kdf_state(state)
     if BACKEND is None:
         _init_backend(False)
+
+def _gcm_map_init(state=None):
+    _ignore_sigint()
+    _apply_gcm_kdf_state(state)
 
 def _gcm_probe_opens(path, dk):
     """True when derived key dk passes the probe file's full GCM tag."""
@@ -3181,7 +3198,7 @@ def sweep_gcm(files, plan, workers=1, limit=None, quiet=False, probed=None, gpu=
     elif not quiet:
         STATUS.say('  Resuming the AES-GCM search from %s: %s at %s, %s guesses already tried.' % (checkpoint, plain_method(resume_tier), fmt_count(resume_at), fmt_count(resume_tried)))
     _gcm_worker_init()
-    pool = _make_pool(workers, _gcm_worker_init)
+    pool = _make_pool(workers, _gcm_worker_init, (_gcm_kdf_state(),))
     first_seen = BoundedSeen()
     tried = resume_tried
     t0 = time.time()
@@ -3375,7 +3392,7 @@ def map_gcm_keys_to_files(files, keys, workers=1, quiet=False, gpu=None):
     mapping = {}
     if not jobs:
         return mapping
-    pool = _make_pool(min(workers, len(jobs)), _ignore_sigint)
+    pool = _make_pool(min(workers, len(jobs)), _gcm_map_init, (_gcm_kdf_state(),))
     done = 0
     t0 = time.time()
     # With the GPU the files go in slices, each slice's keys derived in one
