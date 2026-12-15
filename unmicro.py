@@ -1365,9 +1365,10 @@ def _valid_zip(pt):
     return pt[:4] in (b'PK\x03\x04', b'PK\x05\x06') and b'PK\x05\x06' in pt[-70000:]
 
 def _valid_gzip(pt):
-    # Was the three byte header alone, so a wrong key that happened to
-    # produce it passed as a whole gzip file. Now the deflate stream is
-    # decompressed and its CRC-32 and length checked (_scan_gzip).
+    # The header only. The real check is _scan_gzip, which validate_plaintext
+    # runs first (structure_ok): it decompresses every member and checks its
+    # CRC-32 and length. On its own this header test let a wrong key that
+    # happened to produce 1f 8b 08 pass as a whole gzip file (before 5.2.1).
     return len(pt) > 18 and pt[:3] == b'\x1f\x8b\x08'
 
 def _valid_pe(pt):
@@ -1461,33 +1462,42 @@ def _ascii_tag(b, space=False):
 
 _INFLATE_STEP = 1 << 20
 
-def _inflate_all(d, data):
-    """Feed data to a zlib decompressobj, discarding the output a megabyte
-    at a time so a large archive never has to fit in memory. Raises
-    zlib.error on a broken stream."""
-    d.decompress(data, _INFLATE_STEP)
-    while d.unconsumed_tail and not d.eof:
-        d.decompress(d.unconsumed_tail, _INFLATE_STEP)
+def _inflate_all(d, data, start=0):
+    """Feed data[start:] to a zlib decompressobj a megabyte at a time,
+    discarding the output a megabyte at a time, so a large archive never has
+    to fit in memory and the work stays linear in its size (handing zlib the
+    whole buffer makes it copy the unread rest on every output step).
+    Returns the offset in data just past the end of the stream, or len(data)
+    when the stream has not ended. Raises zlib.error on a broken stream."""
+    mv = memoryview(data)
+    at = start
+    while at < len(mv) and not d.eof:
+        piece = mv[at:at + _INFLATE_STEP]
+        at += len(piece)
+        buf = piece
+        while buf and not d.eof:
+            d.decompress(buf, _INFLATE_STEP)
+            buf = d.unconsumed_tail
+    return at - len(d.unused_data) if d.eof else len(mv)
 
 def _scan_gzip(data, total, final):
     import zlib
     if len(data) < 10 or data[:3] != b'\x1f\x8b\x08' or data[3] & 0xE0:
         return False
-    rest = data
+    at = 0
     while True:
         # wbits 31 is gzip framing: zlib checks the header, the deflate
         # stream and, at the end of the member, its CRC-32 and length.
         d = zlib.decompressobj(31)
         try:
-            _inflate_all(d, rest)
+            at = _inflate_all(d, data, at)
         except zlib.error:
             return False
         if not d.eof:
             return not final
-        rest = d.unused_data
         # Further members are checked the same way. Anything else after a
         # member is trailing data gzip itself ignores (zero padding, say).
-        if rest[:3] != b'\x1f\x8b\x08':
+        if data[at:at + 3] != b'\x1f\x8b\x08':
             return True
 
 def _scan_zip(data, total, final):

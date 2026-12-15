@@ -250,6 +250,32 @@ class ScanTests(unittest.TestCase):
         broken[len(a) + len(b) - 6] ^= 1  # CRC of the second member
         self.assertFalse(unmicro.validate_plaintext(bytes(broken))[0])
 
+    def test_gzip_members_across_inflate_steps(self):
+        # Members bigger than the 1 MiB input step, with the boundary between
+        # them in the middle of a step, so the end of the first member has to
+        # be found inside a slice and the second picked up from there.
+        step = unmicro._INFLATE_STEP
+        rnd = random.Random(7)
+        a = gzip.compress(bytes(rnd.getrandbits(8) for _ in range(step + 12345)), 1)
+        b = gzip.compress(bytes(rnd.getrandbits(8) for _ in range(2 * step + 777)), 1)
+        self.assertNotEqual(len(a) % step, 0)
+        self.assertTrue(unmicro.validate_plaintext(a + b)[0])
+        self.assertTrue(unmicro.validate_plaintext(a + b + b'\x00' * 100)[0])
+        broken = bytearray(a + b)
+        broken[len(a) + len(b) - 6] ^= 1  # CRC of the second member
+        self.assertFalse(unmicro.validate_plaintext(bytes(broken))[0])
+        self.assertFalse(unmicro.validate_plaintext(a + b[:len(b) // 2])[0])
+
+    def test_inflate_all_reports_stream_end(self):
+        a = gzip.compress(b'x' * 5000)
+        tail = b'trailing bytes'
+        d = zlib.decompressobj(31)
+        self.assertEqual(unmicro._inflate_all(d, a + tail), len(a))
+        self.assertTrue(d.eof)
+        d = zlib.decompressobj(31)
+        self.assertEqual(unmicro._inflate_all(d, a[:len(a) // 2]), len(a) // 2)
+        self.assertFalse(d.eof)
+
     def test_gzip_crc_and_length_checked(self):
         data = bytearray(gzip_file())
         data[-6] ^= 0x40

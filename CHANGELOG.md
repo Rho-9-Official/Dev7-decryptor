@@ -22,7 +22,12 @@ All notable changes to unmicro, the Dev7 / Micro (`.cryptedmicro`) decryptor.
   valid padding (1 in 256) was reported as found and "verified" while the
   rest of the file was noise. Over a search of billions of candidates that
   happens. The whole gzip stream is now decompressed and its CRC-32 and
-  length checked, member by member. Reported by a user by email.
+  length checked, member by member. Reported by a user by email. The stream
+  is fed to zlib a megabyte at a time, so the check takes time in step with
+  the file's size: handing zlib the whole file made it copy the unread rest
+  at every step, and a 420 MB gzip took 47 seconds to check (0.1 seconds
+  now; a multi-gigabyte backup would have taken hours). The ZIP check's
+  first entry uses the same code.
 - **Other formats checked past their signature as well.** ZIP (first entry
   inflates, central directory where the end record says), PNG (every chunk
   CRC), JPEG (marker chain), GIF (block chain), BMP, PDF, PE, OLE2, 7-Zip
