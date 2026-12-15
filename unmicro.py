@@ -26,7 +26,7 @@ except Exception:
     _filetype = None
     HAVE_FILETYPE = False
     FILETYPE_VERSION = None
-VERSION = '5.2.0'
+VERSION = '5.2.1'
 EXT = '.cryptedmicro'
 # The OctopusWarrior builds of the bot (2026-11) name their files
 # <name>.crpyted (sic). Every name this tool looks for, longest first.
@@ -609,185 +609,185 @@ def plain_path(path):
 
 _SEALED_BLOBS = {
     'K': {
-        'iv': 'M2phpsuvjJUObRLUjlXziA==',
+        'iv': 'o8b8zWJhhxAFX15ltLDdGA==',
         'ct': (
-            '4mAr50ei3SuKLMRRD3K3tgOz06z4FEZ8PgVISvdk8a8TLEw/zLZt89BPXlE79qLaCCQF'
-            'piN2nEEleCsGjTnxWS46dgRKdiqhoV8SpR6jv28aju1a1OhOYy6bTydPrtbtboMLmrfK'
-            'yhzzC1mYaXgD3uofVRgk+57hF8K5D00Kky2DTc7MHi2F6cCfYhcqaYqziR8ze3KeAf22'
-            'fY8ExmqUFEwCaSS+uHYANOUFUVocAtplL2lr3BEFhuXZIiQ7SxlflTMBnCBhacMCUhld'
-            'jRhZIcw4LxbngAtCnemPNKRP9TLK2DsqO+As42fdRguD05ceyWhCzP5d874FPVxiNxe6'
-            'hZ+5H69zWAY1Ys5oGA0+wih+KIvclpk40eGrLRc2zzcSoa4rNa4Q05lZJOCLIInc2HIl'
-            'iT0Lpopu/gToXkDrhEUFd/rQg053Bgpw+iSxwWf4jS9S0OXNrdfW+rp71sxNg0qvkiFa'
-            'f1+yW9MKDXnf2xYEeh5148AuN/5MZbBaIgGXGL5BsdWwgjKr+vwwobR5FugqOtEuj13J'
-            'MI2fB4jglHiuyqQ+jSAA/dNB7yzIdLyNgsVgjC6N+4AYUdhvBf7Ely/qR3XXvNuf5X8S'
-            '6KQJOjHGuwg/+gcD3xCNaUh9yXhFgOO2TMTCeMSkIjnhyESErNAz3DH5bDy/OMhMEYMt'
-            'yXP14Kq1rWAxk4GRtCKqSG7Qw9hDiW4bZzE9Ec3KsF++Rok+2JxBrhwG2PylrzzbRpy6'
-            'lmNhIT5U3YGaIyfA1Mk1838zKlCICLGMEx6G2o3kYJEt0drZQgn7p1tH7mjpOy/T8ecc'
-            'T1BFX4oc+NHRzQYJJyUl6DxM4D25zWOMMeiGOIZzAMTW3VegdY+5TuyUGwClvhaTWWkr'
-            'ue1hfdb6mMdbcag7GYjdGLD5AWk/wgDNaNTP9AXmyFlVTVlOo5xS24d+JSspoJ50cN73'
-            'wckRX73HYUo+VlrHvCaAj4WTBnCye4WmHN/0Wwf8Gl2EI/nWvgsY8Q4K/76/QvEplhfD'
-            'Zbc16lWbxRE+5GkAV6xHSL17V568Bh59IvguwGyUYHAQzBtIx9o4u4/fV9lxbCKKEmFS'
-            'P1Ve+IYj3E/L3yRBkIa6ya9xx1/zlXOhTJug+SktJ7Fgj4hFcpef7xUGD8rpeSITaxRy'
-            'm8+f3dJ02cJVYddu+DDz01T9pYC2buSJ3EZ982VPda5odXMswWqhShDGzkdPb2MmDz9p'
-            'JAsRk3nS6oS890yBHH3llGEFwOxheU8JYOb1EuvqbNy82hKQWtbYZTAMVDxnk1NIx1E8'
-            'ILDa7AaBDDVUygaTstzrdOTyAXZOhjDWUexHl35U7nQrmPm0aF1xfTf2AomKJh9rhfpT'
-            'cRc96B2tnMUR+lpcXLfquQd79MNEkPjacUe7oZ7NLNujQt+wGxrf8r2lF9DJj/3zGkcz'
-            'gq0xytyux+bwVS7cDlKtZf+I+OoXwn/qrDGdl+AA2kgZpaeHxx/4iqrj5TXbujtUsrRR'
-            'e+BQ30AxWmDqJ52j1PMcHCJpqh+UZdTRBJbvM9VrwESrAcIlzW0rTfRE0wwEH6Gv4nB2'
-            '4y4hllDnPeVD7mQPL0A3uKDGbtTOD9uzGjdW'
+            'nndpIft+vMzGB+EFpAV5zrgV49XmCYE04+cEnFUoEcgAKr7MWJxG6umjG1xLBG0QdSJp'
+            'wM/ru0+QIouW6JA84mBXZLx1XfWVaL1/RJYLYrrwM93Ufys5P1yCX1TadDp9h3FkyIB9'
+            's3Wv1DQ7PPZQaZtBHHByYGL49lGhydGk4+KKjjoYG7HFSdCgdh6mgRI4w2/F/1CtY1i6'
+            'F1hKaanbYzs08agN4ntAmqQwFTaKRFoiSOWj9RMAZGbLNO18wGTacjP9njnFV/2JrTob'
+            'SEHxKxPzmrvQlgQXxFz3Ilk3sbdjqtjdf0UbWcGSONLYkS8zQhlF+AtMDGqoy6ZT1R4s'
+            'ltRpjErXjRX7jVheiGSo+G3p4u5Y+X6StWCDyqY+440Re1Vfy+sacdLN6pHIyq0jMd0T'
+            'D1qCDcwtUDjoVjU5grP44fTKITR/A+VvN6mEMqYkxuW83ihQBYVdnwHSwcsLUAHgeGNi'
+            'RPyKeCPDtgDydA51U3wFp/wea91DtOvwM1AZQNr0EFKWiQFqcfha7e/fnK4o2VH9TlN+'
+            'HaZsGt1bZIiytjqWYvSIMzql46xlUzJ4aoN15SieL9TFhFqAkHjewXgu+WyuXztZs92d'
+            'h5HJWPvmrB1xOzjZM619VW+LiqtN1uS9C1l35rIT3qkWtzsQ4CFCXG6D4vfOsQ6ZqmDW'
+            'P6YqbB0AGSy9F6ofdx9Syto2MGA/kyeNbuZcUpSnz/cn2gqyQxnFjElV/iDk9oowomw3'
+            'aVH5XY3tYkLI+pjRADWBteBkrEPtTcIZiiWf060JbfSJzmwGq9x2sN057tItWe8F8O6K'
+            '0MNj67fxIPsA5E7wModU2NeBL5W61xHi+kBxF4sp7o6C2QTHhQ/ty4wNYjnfMSV/n/sJ'
+            'z9O7OSNoWDXoO9pJtn+svwtQhlzIUPKW0au09XDeizkA2BxTonuYou5Aj/QgzfLIkaby'
+            'PuURnX5obqkARmofv48gU/7ugJCX7AZIqvOWSZfyDzqlJKIW6NBWz+N/Y1oK/PCtUgsk'
+            'OJD6vTOET0MSozTlxm0/FMmSYeR5/6DWRLIVCTbNIZ/qziF6u1RQq7pHMycrEJ97eo2R'
+            'QuzfYBl2sTWzYNGCeuiOp7GXev7FKha/TqOXfoYl0jKGA7pQx8rr77j26xM8m4nSMmBn'
+            'fFcaNXwk4W+V5Vi3wRaufgq7ztSn79VK+NqzJIrmqYs2k57VFiv1eJHm9L4xpxSsjs0H'
+            'Lc7ZnrvDtzns3u/1PDs0qLZAiFsYP1JJPbb2JTq8bzCx6gCNJcGdtI/bjw7A7iWxtOms'
+            'OrDdMHSsj7F9KWvmoJJKItYsyYvWgClgI2U9Sm6OI0JEPtuYbdHDVLwjOiZJ6qKNhLIk'
+            '98LRtOTZQczHs/JpP1qfVrbAzpbNG4f8pHan1YO0W2dvBQK3JR0kr47qt6/GIxttn5Ln'
+            '1HsfkMy2lLBeZaPalL2zDVOwJ6vK4+Jvc6/YMG7ojg8V4LemaGTjoa1UT3USgQl2m6hT'
+            'mvXrtePuhuPEHNkxPzkkGFcufS+8JHaN3T8RMjBBEr/WCOpCR9E996du9eTvMvVc9vQ0'
+            'BeTHfvAAJwPhtjACaJSv/JdbXiAThFitbkaE'
         ),
-        'tag': 'nY1qfDstoMgH7zxqBjxbpUWN0an7ijnD1um0nRRTKic=',
+        'tag': 'KF/sipK24CNJ20/oTgWfG8wtdXuR0D2dVL5+Yks0UE8=',
     },
     'H': {
-        'iv': 'c3GZrFelQWhICUdT9VTaiQ==',
+        'iv': 'Nud2kzuhd5+gMTi2XgUEQQ==',
         'ct': (
-            'TGYiUyhJ42RC4pxAR0bwnWUiwXmLvmYW5TL/F+CKG22q+CZg45XI+B9EHPlRZg02ZUrP'
-            'uVhwZa6RMWQG5ziCUwv+MbsjJNicJpQs5wK3Mqn+9dWFhpM2TJIXyK7QlLaBvcJ1SRAf'
-            'v3dYLeA5Y4tzj3+fU/MEPznBqZmcLg22HaN7Yy/RsBX+YmGtFQcLmGA1NofdhKYYZIwF'
-            'yfbLMHoCTVdQGsLBW3SpJ11h/dsU5cvfkmhY7CqdcnFv3L24E+OFTIEJE1pwSegtZeN5'
-            'AR/kntHRE3ouxyGgoP5ad4nlfI9I7H3sY3N2eJxH8ofTU0aROpOev4V4x2QpUGFutrUu'
-            'Sez5EFZeVV91xYsHCtIfRGrwIHZ4c5fovgRJI4f3csmQoAnWAxQdB9iE2exCtRuPDJeI'
-            'bEvQi0osTEaUgH4zrsg+Y6svfW3Nd3g7VBE8k3wXc2lLo29SDIYQW9b/qtnDirWTyZPj'
-            'V8fAD0RpRsy0sZ0='
+            'wPTVoMW1ALshmIvXZOV5wGG0ZAmbWGWMOCXjdPMN6h/FWpaJYL5UT+MEKa7EDSxM5ul6'
+            'Ef4tkvS2JIj1MvGjJ8umbnJPNIPw40mDoQ2bZO49jGyFF1lPh/5azvufejPB2OSS6QwW'
+            'ApCKHUlj6GGSuh9bgVVOg7aKLYLJgtVtl8tEk4fZMuQJymhKBC8RcE34xV9y7NWbO6sS'
+            'mq++Dk280K1ykMUnYElyYNhId6mRrM7ovErjV6aRoDWknefHK9aypIKkSAlTdT5kOQXI'
+            '9OdBs4TYJ20bRxNsXJ9Md3XcAWWltNwV9U1iSiMzqOA5yCz4rlc6WG4blpBql9jV7gLX'
+            'M9O4PY2YTluASjwqOBnXJq8qgmsfClViAQKMf8wlz7U9VBBy0hTeA/+bJ8PYe6bddXx0'
+            'MOVjKHf0n8itojVY2qTkQ8L6W9J8wIC7vT0erobOw1pvEGfAJUVdXT8OQrVbeTM2GlzJ'
+            'oiImuWGJJj+sWrE='
         ),
-        'tag': 'vro5knFQzbLSzUuEe1ai4QVAWhu2ls22PfdBojndKhw=',
+        'tag': 'ZgVnd3TBBizkrJXMdon6ZloU+K8c665chH3bZBVFU+w=',
     },
     'V': {
-        'iv': 'CM/Cu5KyMM6khfTGaWqydQ==',
+        'iv': 'u0Lw5mGwcqIkNhTa5eKYLg==',
         'ct': (
-            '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'
-            'Riil1oj2vzc='
+            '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'
+            'EaRQrTNlbgk='
         ),
-        'tag': 'XDHCZ/Tg8ZBiJunyYGB/f2cpbap4BWJm+2IH5gwMw9M=',
+        'tag': 'dtw8eW0Wky7vLqEa0E3I87ZtPCjUg7t5T5XCSq7o99M=',
     },
     'S': {
-        'iv': 'ziN4aymgKCfSEFZ8mla+jA==',
+        'iv': 'MsqV/jlG5USzYv2hyfxO1w==',
         'ct': (
-            'WRlyu/bbXbRn/tpxU5ubGpx7L1m1HkXggaViAnsvdIgxMw+nUWhiC6sTFIUk3y4ig2fk'
-            'FVT//rOcwBwr6zQyN6dz+al+ZdeyOm2ynaLoGMeSlozBz2IPbAvw2M9RFYYRVOjlZEky'
-            '9vCD58rAuoCb4of1yGmtHBksUxXAER1vTeZ+Euc0VepF7dCUNxYYnuNhNXpUgM3NIwFx'
-            'ckpnnJK5yAUI5tu0qOZPNynKkIoXuisnsmTqHJwf9Rmxy7uNBOLG1UmM4NGHuwWhibRL'
-            'PMqipyqHIO4RwpCNjjfsJw4A4Irtr0sbdbH1Mf0vEAZu9Vv5I4eW7IR6Uzg68gL1AUr8'
-            'sEfZ/r15lL3vMUiAaezSWxlmYqTJW2eys2H8/iQ8Gx760HsGSKOJ/OgMT+2y14Hc/xcA'
-            '03j2R7yawH2/PpNyVzu6MDcaAFoOepgX8Up/3mA1xwUOieGz6lX7jkBexkCzr+DGNjSA'
-            'GwLQ7bcsWHV61LY='
+            'uE52/Cel8LtAjlBbgGfwp82M+T5vqJKTa+v90Ni2wmn3l8Nc1xmgOSsBraP5eeNraJNn'
+            'hTHGMujht8QH8gNwZ60HCOhD4yffjyIhnBNbLIpiVcd9wQGVHjh+T9MWZGAzYlmUxaPQ'
+            '/8OwKZwcKHREP7eqLLwnaDIXufLfMsgbjaxHvin8OtYcHL17OBy6ybFlARrzknSIX2e1'
+            'BnoNbFOj+8rN4ZWfZIetHo2hM2q+Xs7u1FUr1dbsgtygCkNwdAj4rU3+IWv8YPuGS4t1'
+            'hQbWbFrNoDZycVpthqgw0q7GU30xUCZwH9GGsKmGRdG46cPkYFejqQ8lbjcl9ztlw9Cm'
+            '1HeWHySHmCYWKVATDWj5bpbmIOV3xhpj6jtnSwBAQDASf3z1NSXXGOE2tkzD9S/aH3Cw'
+            'kqD4BtLuFZxnib4DOVCKP35HaYKmz8/t8B7sDhsk6F0mrpLBZlpv+BcxDNkA/xt1Rz/4'
+            'A1gT5GxXMxAyY1g='
         ),
-        'tag': 'YmqkWX90fsGN6UHX8uQjy5RRlcNglirnMGRii3ve328=',
+        'tag': '2xHp9+sFYfz9O7YiF1EsI4Mwp0fbEjP3ALHAfGEcPZk=',
     },
     'R': {
-        'iv': 'lIL90mLEgl963ynbRLlXkg==',
+        'iv': 'kUxUdhoZt6t/JWKFIPVX5A==',
         'ct': (
-            '7mwxK0tdxmwWuuLWchwKuKMoB8ANaIUqWI8onLFMJYsbkQqxvWOc8k8f83fzJqRyCUWH'
-            'Gy6wUCSDk2J3JSBW9n72XVI0PmrJaPW5ShbZwd74BTMFZFGlNXIk4Kqncso6WfYAr7Rm'
-            'ojbNltKkk0KOPA=='
+            'YHBbOHN4YSYeX7pY0BlVLx9lUEy69sQtQ6kP70eSzV0jEZJ+d1BRI2HWRptkfepLnh6b'
+            'c+sNenDtk3u2QojkYIsEoD5F2NW+REjwm5j+dj9CXKGi1xPtkv00wpBTqzphd87voouv'
+            '/1m6uZE/cG7+LQ=='
         ),
-        'tag': 'y1xHziw/53jgem8JoolTpYWD+YbTlRaKXFOrLcUZdBA=',
+        'tag': '4bKHzWhE7q6yAR80xjLSVqRl7F4Hj9yC9GmjbYESvQ0=',
     },
     'N': {
-        'iv': 'cI/oZCMshGg8176AM1VU8g==',
+        'iv': 'gGgyh0Or5wwZdhN2YpN8Tg==',
         'ct': (
-            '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'
-            'kGyWLfU='
+            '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'
+            'LThUnrY='
         ),
-        'tag': '5NAEkDapQbcb8vWrZlk1uyH6VGsCHOTae+QGSEpAmiQ=',
+        'tag': 'LlCSewPxEHbSKlsSwNZR3UANbG9j++ZO6wBBSIlKb1Y=',
     },
 }
-_SEALED_INTEGRITY = 'ca7a6a872d181f366ceb7dd4aeac83097b01cb6b407db374e4a6c0369bda655a'
+_SEALED_INTEGRITY = '66d76eae192b457e3a3e699db9f822d7ce122e509daa9b9399a6153f622b89b0'
 
 # These start as None and are populated by _unlock() once the license key
 # has been supplied. Any code that touches them before unlock sees None,
@@ -802,7 +802,7 @@ LICENSE_KEY = None
 
 FOLD_MAP = {'ş': 's', 'Ş': 'S', 'ı': 'i', 'İ': 'I', 'ğ': 'g', 'Ğ': 'G', 'ü': 'u', 'Ü': 'U', 'ö': 'o', 'Ö': 'O', 'ç': 'c', 'Ç': 'C'}
 UNFOLD_MAP = {'s': 'ş', 'S': 'Ş', 'i': 'ı', 'I': 'İ', 'g': 'ğ', 'G': 'Ğ', 'u': 'ü', 'U': 'Ü', 'o': 'ö', 'O': 'Ö', 'c': 'ç', 'C': 'Ç'}
-SIGNATURES = [(0, b'\x89PNG\r\n\x1a\n', 'PNG', '.png'), (0, b'\xff\xd8\xff', 'JPEG', '.jpg'), (0, b'GIF87a', 'GIF', '.gif'), (0, b'GIF89a', 'GIF', '.gif'), (0, b'BM', 'BMP', '.bmp'), (0, b'RIFF', 'RIFF (WEBP/WAV/AVI)', None), (0, b'%PDF-', 'PDF', '.pdf'), (0, b'PK\x03\x04', 'ZIP/OOXML/JAR', None), (0, b'PK\x05\x06', 'ZIP (empty)', '.zip'), (0, b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1', 'OLE2 (legacy Office)', None), (0, b'\x1f\x8b', 'GZIP', '.gz'), (0, b"7z\xbc\xaf'\x1c", '7-Zip', '.7z'), (0, b'Rar!\x1a\x07', 'RAR', '.rar'), (0, b'fLaC', 'FLAC', '.flac'), (0, b'ID3', 'MP3', '.mp3'), (0, b'\xff\xfb', 'MP3', '.mp3'), (0, b'OggS', 'OGG', '.ogg'), (0, b'\x1aE\xdf\xa3', 'Matroska/WEBM', '.mkv'), (0, b'MZ', 'PE executable', '.exe'), (0, b'\x7fELF', 'ELF executable', None), (0, b'SQLite format 3\x00', 'SQLite database', '.sqlite'), (0, b'{\\rtf', 'RTF', '.rtf'), (0, b'\xef\xbb\xbf', 'UTF-8 text with BOM', '.txt'), (0, b'\xff\xfe', 'UTF-16LE text', '.txt'), (0, b'<?xml', 'XML', '.xml'), (4, b'ftyp', 'MP4/MOV', '.mp4')]
+SIGNATURES = [(0, b'\x89PNG\r\n\x1a\n', 'PNG', '.png'), (0, b'\xff\xd8\xff', 'JPEG', '.jpg'), (0, b'GIF87a', 'GIF', '.gif'), (0, b'GIF89a', 'GIF', '.gif'), (0, b'BM', 'BMP', '.bmp'), (0, b'RIFF', 'RIFF (WEBP/WAV/AVI)', None), (0, b'%PDF-', 'PDF', '.pdf'), (0, b'PK\x03\x04', 'ZIP/OOXML/JAR', None), (0, b'PK\x05\x06', 'ZIP (empty)', '.zip'), (0, b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1', 'OLE2 (legacy Office)', None), (0, b'\x1f\x8b', 'GZIP', '.gz'), (0, b"7z\xbc\xaf'\x1c", '7-Zip', '.7z'), (0, b'Rar!\x1a\x07', 'RAR', '.rar'), (0, b'fLaC', 'FLAC', '.flac'), (0, b'ID3', 'MP3', '.mp3'), (0, b'\xff\xfb', 'MP3', '.mp3'), (0, b'\xff\xfa', 'MP3', '.mp3'), (0, b'\xff\xf3', 'MP3', '.mp3'), (0, b'\xff\xf2', 'MP3', '.mp3'), (0, b'\xff\xe3', 'MP3', '.mp3'), (0, b'\xff\xe2', 'MP3', '.mp3'), (0, b'OggS', 'OGG', '.ogg'), (0, b'\x1aE\xdf\xa3', 'Matroska/WEBM', '.mkv'), (0, b'MZ', 'PE executable', '.exe'), (0, b'\x7fELF', 'ELF executable', None), (0, b'SQLite format 3\x00', 'SQLite database', '.sqlite'), (0, b'{\\rtf', 'RTF', '.rtf'), (0, b'\xef\xbb\xbf', 'UTF-8 text with BOM', '.txt'), (0, b'\xff\xfe', 'UTF-16LE text', '.txt'), (0, b'<?xml', 'XML', '.xml'), (4, b'ftyp', 'MP4/MOV', '.mp4')]
 BACKEND = None
 _dec_blocks = None
 # _gcm_new(key, iv, tag) returns a streaming GCM decryptor with
@@ -1365,6 +1365,10 @@ def _valid_zip(pt):
     return pt[:4] in (b'PK\x03\x04', b'PK\x05\x06') and b'PK\x05\x06' in pt[-70000:]
 
 def _valid_gzip(pt):
+    # The header only. The real check is _scan_gzip, which validate_plaintext
+    # runs first (structure_ok): it decompresses every member and checks its
+    # CRC-32 and length. On its own this header test let a wrong key that
+    # happened to produce 1f 8b 08 pass as a whole gzip file (before 5.2.1).
     return len(pt) > 18 and pt[:3] == b'\x1f\x8b\x08'
 
 def _valid_pe(pt):
@@ -1372,6 +1376,41 @@ def _valid_pe(pt):
         return False
     off = int.from_bytes(pt[60:64], 'little')
     return 0 < off < len(pt) - 4 and pt[off:off + 4] == b'PE\x00\x00'
+
+# MPEG audio Layer III (what .mp3 files hold), by version: MPEG-1, and the
+# lower-rate MPEG-2 / 2.5 that encoders switch to at low bitrates.
+_MP3_KBPS = {1: (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),
+             2: (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)}
+_MP3_RATES = {3: (44100, 48000, 32000), 2: (22050, 24000, 16000), 0: (11025, 12000, 8000)}
+
+def _mp3_frame_len(h):
+    """Length of the Layer III frame whose 4 byte header is h, or None when
+    h is not one. Free-format bitrate (index 0) is not accepted."""
+    if len(h) < 4 or h[0] != 0xFF or h[1] & 0xE6 != 0xE2:
+        return None
+    ver = h[1] >> 3 & 3
+    br, sr = (h[2] >> 4, h[2] >> 2 & 3)
+    if ver == 1 or br in (0, 15) or sr == 3:
+        return None
+    kbps = _MP3_KBPS[1 if ver == 3 else 2][br]
+    return (144000 if ver == 3 else 72000) * kbps // _MP3_RATES[ver][sr] + (h[2] >> 1 & 1)
+
+def _scan_mp3(data, total, final):
+    if data[:3] == b'ID3':
+        return _valid_id3(data)
+    # Bare MPEG audio: frames chain, each header where the last one ends.
+    # Three in a row is a 1 in 2^30 or so event for random bytes; the end
+    # of a real file may hold an ID3v1/APE tag or padding, so only the
+    # start is held to it.
+    at = frames = 0
+    while frames < 3 and at + 4 <= len(data):
+        n = _mp3_frame_len(data[at:at + 4])
+        # A stream keeps its version, layer and sample rate frame to frame.
+        if n is None or (data[at + 1] & 0xFE, data[at + 2] & 0x0C) != (data[1] & 0xFE, data[2] & 0x0C):
+            return False
+        at += n
+        frames += 1
+    return frames >= 3 or at >= total or not final
 
 def _valid_id3(pt):
     if len(pt) < 10 or pt[:3] != b'ID3':
@@ -1401,7 +1440,380 @@ def _valid_plain_text(pt, min_len=16):
 
 def _valid_ole(pt):
     return pt[:8] == b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1' and len(pt) >= 512
-VALIDATORS = {'PNG': _valid_png, 'JPEG': _valid_jpeg, 'GIF': _valid_gif, 'BMP': _valid_bmp, 'PDF': _valid_pdf, 'ZIP/OOXML/JAR': _valid_zip, 'ZIP (empty)': _valid_zip, 'GZIP': _valid_gzip, 'PE executable': _valid_pe, 'MP3': _valid_id3, 'OLE2 (legacy Office)': _valid_ole, 'UTF-8 text with BOM': lambda pt: _valid_text(pt, 'utf-8'), 'UTF-16LE text': lambda pt: _valid_text(pt, 'utf-16')}
+VALIDATORS = {'PNG': _valid_png, 'JPEG': _valid_jpeg, 'GIF': _valid_gif, 'BMP': _valid_bmp, 'PDF': _valid_pdf, 'ZIP/OOXML/JAR': _valid_zip, 'ZIP (empty)': _valid_zip, 'GZIP': _valid_gzip, 'PE executable': _valid_pe, 'MP3': lambda pt: _scan_mp3(pt, len(pt), True), 'OLE2 (legacy Office)': _valid_ole, 'UTF-8 text with BOM': lambda pt: _valid_text(pt, 'utf-8'), 'UTF-16LE text': lambda pt: _valid_text(pt, 'utf-16')}
+
+# Structure scans. Each takes (data, total, final): data is the decrypted
+# start of the file (the whole plaintext when final), total the plaintext
+# length. A scan says False only when the bytes it has are definitely not
+# the format; running out of data before the end is a pass unless final.
+# This matters because a key search confirms a key on its probe file alone,
+# so a scan that turned down a damaged but real file would hide that key.
+# Wrong keys are what they exist to catch: under ECB every block decrypts on
+# its own, so a wrong key that happens to turn the first block into a file
+# signature (1 in 2^24 for a 3 byte one) still turns everything after it into
+# random bytes, and random bytes fail these within a few hundred bytes.
+
+def _crc32(b):
+    import binascii
+    return binascii.crc32(b) & 0xFFFFFFFF
+
+def _ascii_tag(b, space=False):
+    return len(b) == 4 and all((48 <= c <= 57 or 65 <= c <= 90 or 97 <= c <= 122 or (space and c == 32) for c in b))
+
+_INFLATE_STEP = 1 << 20
+
+def _inflate_all(d, data, start=0):
+    """Feed data[start:] to a zlib decompressobj a megabyte at a time,
+    discarding the output a megabyte at a time, so a large archive never has
+    to fit in memory and the work stays linear in its size (handing zlib the
+    whole buffer makes it copy the unread rest on every output step).
+    Returns the offset in data just past the end of the stream, or len(data)
+    when the stream has not ended. Raises zlib.error on a broken stream."""
+    mv = memoryview(data)
+    at = start
+    while at < len(mv) and not d.eof:
+        piece = mv[at:at + _INFLATE_STEP]
+        at += len(piece)
+        buf = piece
+        while buf and not d.eof:
+            d.decompress(buf, _INFLATE_STEP)
+            buf = d.unconsumed_tail
+    return at - len(d.unused_data) if d.eof else len(mv)
+
+def _scan_gzip(data, total, final):
+    import zlib
+    if len(data) < 10 or data[:3] != b'\x1f\x8b\x08' or data[3] & 0xE0:
+        return False
+    at = 0
+    while True:
+        # wbits 31 is gzip framing: zlib checks the header, the deflate
+        # stream and, at the end of the member, its CRC-32 and length.
+        d = zlib.decompressobj(31)
+        try:
+            at = _inflate_all(d, data, at)
+        except zlib.error:
+            return False
+        if not d.eof:
+            return not final
+        # Further members are checked the same way. Anything else after a
+        # member is trailing data gzip itself ignores (zero padding, say).
+        if data[at:at + 3] != b'\x1f\x8b\x08':
+            return True
+
+def _scan_zip(data, total, final):
+    if data[:4] == b'PK\x05\x06':
+        if len(data) < 22:
+            return not final
+        return not final or int.from_bytes(data[20:22], 'little') == len(data) - 22
+    if len(data) < 30 or data[:4] != b'PK\x03\x04':
+        return False
+    method = int.from_bytes(data[8:10], 'little')
+    if method not in (0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 14, 18, 19, 20, 93, 94, 95, 96, 97, 98, 99):
+        return False
+    flags = int.from_bytes(data[6:8], 'little')
+    nlen = int.from_bytes(data[26:28], 'little')
+    xlen = int.from_bytes(data[28:30], 'little')
+    name = data[30:30 + nlen]
+    if len(name) == nlen and flags & 0x800:
+        try:
+            name.decode('utf-8')
+        except UnicodeDecodeError:
+            return False
+    if method == 8 and not flags & 1:
+        import zlib
+        start = 30 + nlen + xlen
+        csize = int.from_bytes(data[18:22], 'little')
+        body = data[start:start + csize] if csize and not flags & 8 and csize != 0xFFFFFFFF else data[start:]
+        try:
+            _inflate_all(zlib.decompressobj(-15), body)
+        except zlib.error:
+            return False
+    if final:
+        tail = data[-70000:]
+        at = tail.rfind(b'PK\x05\x06')
+        if at < 0:
+            return False
+        eocd = len(data) - len(tail) + at
+        cd_size = int.from_bytes(data[eocd + 12:eocd + 16], 'little')
+        cd_off = int.from_bytes(data[eocd + 16:eocd + 20], 'little')
+        if cd_off != 0xFFFFFFFF and cd_size != 0xFFFFFFFF:
+            if cd_off + cd_size > eocd or data[cd_off:cd_off + 4] not in (b'PK\x01\x02', b'PK\x05\x06'):
+                return False
+    return True
+
+def _scan_png(data, total, final):
+    if not data.startswith(b'\x89PNG\r\n\x1a\n'):
+        return False
+    at = 8
+    first = True
+    while at + 8 <= len(data):
+        ln = int.from_bytes(data[at:at + 4], 'big')
+        kind = data[at + 4:at + 8]
+        if ln > 0x7FFFFFFF or not _ascii_tag(kind) or (first and (kind != b'IHDR' or ln != 13)):
+            return False
+        first = False
+        if at + 12 + ln > len(data):
+            break
+        if _crc32(data[at + 4:at + 8 + ln]) != int.from_bytes(data[at + 8 + ln:at + 12 + ln], 'big'):
+            return False
+        if kind == b'IEND':
+            return True
+        at += 12 + ln
+    return not final
+
+def _scan_jpeg(data, total, final):
+    if data[:3] != b'\xff\xd8\xff':
+        return False
+    # What follows SOI in practice: APPn, DQT, DHT, SOF0-2, DRI or COM.
+    # Anything else there is a wrong key, not an unusual JPEG.
+    if len(data) >= 4 and not (0xE0 <= data[3] <= 0xEF or data[3] in (0xDB, 0xC4, 0xC0, 0xC1, 0xC2, 0xDD, 0xFE)):
+        return False
+    at = 2
+    while at + 4 <= len(data):
+        if data[at] != 0xFF:
+            return False
+        m = data[at + 1]
+        if m == 0xFF:
+            at += 1
+            continue
+        if m in (0x00, 0xD8) or 0x02 <= m <= 0xBF:
+            return False
+        if 0xD0 <= m <= 0xD7 or m == 0x01:
+            at += 2
+            continue
+        ln = int.from_bytes(data[at + 2:at + 4], 'big')
+        if ln < 2 or at + 2 + ln > total:
+            return False
+        if m == 0xDA:
+            break
+        at += 2 + ln
+    return not final or data.rstrip(b'\x00').endswith(b'\xff\xd9')
+
+def _scan_gif(data, total, final):
+    if len(data) < 13 or data[:6] not in (b'GIF87a', b'GIF89a'):
+        return False
+    at = 13 + (3 << (data[10] & 7) + 1 if data[10] & 0x80 else 0)
+
+    def sub_blocks(at):
+        while at < len(data):
+            n = data[at]
+            at += 1 + n
+            if n == 0:
+                return at
+        return None
+    images = 0
+    while at < len(data):
+        b = data[at]
+        if b == 0x3B:
+            return images > 0
+        if b == 0x21:
+            if at + 1 < len(data) and data[at + 1] not in (0x01, 0xF9, 0xFE, 0xFF):
+                return False
+            if at + 2 < len(data) and data[at + 1] == 0xF9 and data[at + 2] != 4:
+                return False
+            at = sub_blocks(at + 2)
+        elif b == 0x2C:
+            images += 1
+            if at + 10 >= len(data):
+                break
+            packed = data[at + 9]
+            at += 10 + (3 << (packed & 7) + 1 if packed & 0x80 else 0)
+            if at < len(data) and not 2 <= data[at] <= 8:
+                return False
+            at = sub_blocks(at + 1)
+        else:
+            return False
+        if at is None:
+            break
+    return not final
+
+def _scan_bmp(data, total, final):
+    if len(data) < 30 or data[:2] != b'BM':
+        return False
+    if abs(int.from_bytes(data[2:6], 'little') - total) > 16:
+        return False
+    hdr = int.from_bytes(data[14:18], 'little')
+    if hdr not in (12, 16, 40, 52, 56, 64, 108, 124):
+        return False
+    if hdr == 12:
+        planes, bpp = (int.from_bytes(data[22:24], 'little'), int.from_bytes(data[24:26], 'little'))
+    else:
+        planes, bpp = (int.from_bytes(data[26:28], 'little'), int.from_bytes(data[28:30], 'little'))
+    return planes == 1 and bpp in (1, 2, 4, 8, 16, 24, 32, 48, 64)
+
+def _scan_pdf(data, total, final):
+    if not re.match(b'%PDF-\\d\\.\\d', data[:8]):
+        return False
+    if final and b'%%EOF' not in data[-4096:]:
+        return False
+    return len(data) < 2048 or b'obj' in data[:65536]
+
+def _scan_pe(data, total, final):
+    if len(data) < 64 or data[:2] != b'MZ':
+        return False
+    off = int.from_bytes(data[60:64], 'little')
+    if not 0 < off < total - 4:
+        return False
+    return off + 4 > len(data) or data[off:off + 4] == b'PE\x00\x00'
+
+def _scan_ole(data, total, final):
+    if len(data) < 34 or data[:8] != b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1':
+        return False
+    shift = int.from_bytes(data[30:32], 'little')
+    return data[28:30] == b'\xfe\xff' and shift in (9, 12) and int.from_bytes(data[32:34], 'little') == 6 and (total >= 512)
+
+def _scan_7z(data, total, final):
+    if len(data) < 32:
+        return not final
+    return data[6] == 0 and data[7] <= 4 and _crc32(data[12:32]) == int.from_bytes(data[8:12], 'little')
+
+def _scan_rar(data, total, final):
+    if data[:8] == b'Rar!\x1a\x07\x01\x00':
+        # RAR 5: CRC-32, header size as a vint, then the header itself.
+        at, size, shift = (12, 0, 0)
+        while True:
+            if at >= len(data):
+                return not final
+            b = data[at]
+            size |= (b & 0x7F) << shift
+            shift += 7
+            at += 1
+            if not b & 0x80:
+                break
+            if shift > 21:
+                return False
+        if at + size > len(data):
+            return not final
+        return _crc32(data[12:at + size]) == int.from_bytes(data[8:12], 'little')
+    if data[:7] == b'Rar!\x1a\x07\x00':
+        # RAR 4: the archive header follows the 7 byte marker, starting
+        # with the low 16 bits of the CRC-32 of the rest of it.
+        if len(data) < 14:
+            return not final
+        size = int.from_bytes(data[12:14], 'little')
+        if data[9] != 0x73 or size < 7:
+            return False
+        if 7 + size > len(data):
+            return not final
+        return _crc32(data[9:7 + size]) & 0xFFFF == int.from_bytes(data[7:9], 'little')
+    return False
+
+def _scan_flac(data, total, final):
+    if len(data) < 8 or data[:4] != b'fLaC' or data[4] & 0x7F != 0 or int.from_bytes(data[5:8], 'big') != 34:
+        return False
+    at = 4
+    while at + 4 <= len(data):
+        if data[at] & 0x7F == 127:
+            return False
+        last = data[at] & 0x80
+        at += 4 + int.from_bytes(data[at + 1:at + 4], 'big')
+        if last:
+            return at + 2 > len(data) or data[at] == 0xFF and data[at + 1] & 0xFE == 0xF8
+    return not final
+
+def _scan_ogg(data, total, final):
+    at = 0
+    while at + 27 <= len(data):
+        if data[at:at + 4] != b'OggS' or data[at + 4] != 0 or data[at + 5] & 0xF8:
+            return False
+        segs = data[at + 26]
+        if at + 27 + segs > len(data):
+            break
+        at += 27 + segs + sum(data[at + 27:at + 27 + segs])
+    return True
+
+def _scan_mkv(data, total, final):
+    return len(data) < 64 or b'matroska' in data[:64] or b'webm' in data[:64]
+
+def _scan_mp4(data, total, final):
+    at = 0
+    while at + 8 <= len(data):
+        size = int.from_bytes(data[at:at + 4], 'big')
+        if not _ascii_tag(data[at + 4:at + 8], space=True):
+            return False
+        if size == 1:
+            if at + 16 > len(data):
+                break
+            size = int.from_bytes(data[at + 8:at + 16], 'big')
+            if size < 16:
+                return False
+        elif size == 0:
+            break
+        elif size < 8:
+            return False
+        if at == 0 and (size > 4096 or not _ascii_tag(data[8:12], space=True)):
+            return False
+        at += size
+    return True
+
+def _scan_riff(data, total, final):
+    if len(data) < 12 or data[:4] != b'RIFF' or not _ascii_tag(data[8:12], space=True):
+        return False
+    at = 12
+    while at + 8 <= len(data):
+        if not _ascii_tag(data[at:at + 4], space=True):
+            return False
+        n = int.from_bytes(data[at + 4:at + 8], 'little')
+        at += 8 + n + (n & 1)
+    return True
+
+def _scan_elf(data, total, final):
+    return len(data) >= 7 and data[:4] == b'\x7fELF' and data[4] in (1, 2) and (data[5] in (1, 2)) and (data[6] == 1)
+
+def _scan_sqlite(data, total, final):
+    if len(data) < 24 or data[:16] != b'SQLite format 3\x00':
+        return False
+    page = int.from_bytes(data[16:18], 'big')
+    return (page == 1 or (512 <= page <= 32768 and page & page - 1 == 0)) and data[18] in (1, 2) and (data[19] in (1, 2)) and (data[21:24] == b'@  ')
+
+def _text_ratio(txt):
+    if not txt:
+        return 0.0
+    return sum((1 for c in txt if c.isprintable() or c in '\r\n\t\x0c')) / float(len(txt))
+
+def _scan_text(enc, skip=0, latin1_ok=False):
+    def scan(data, total, final):
+        body = data[skip:]
+        txt = None
+        # A sample can stop part way through a character.
+        for cut in (0,) if final else (0, 1, 2, 3):
+            try:
+                txt = body[:len(body) - cut].decode(enc)
+                break
+            except UnicodeDecodeError:
+                pass
+        if txt is None:
+            if not latin1_ok:
+                return False
+            txt = body.decode('latin-1')
+        return not txt or _text_ratio(txt) >= 0.95
+    return scan
+
+STRUCTURE_SCANS = {
+    'PNG': _scan_png, 'JPEG': _scan_jpeg, 'GIF': _scan_gif, 'BMP': _scan_bmp,
+    'PDF': _scan_pdf, 'ZIP/OOXML/JAR': _scan_zip, 'ZIP (empty)': _scan_zip,
+    'GZIP': _scan_gzip, 'PE executable': _scan_pe, 'OLE2 (legacy Office)': _scan_ole,
+    '7-Zip': _scan_7z, 'RAR': _scan_rar, 'FLAC': _scan_flac, 'OGG': _scan_ogg,
+    'Matroska/WEBM': _scan_mkv, 'MP3': _scan_mp3, 'MP4/MOV': _scan_mp4, 'RIFF (WEBP/WAV/AVI)': _scan_riff,
+    'ELF executable': _scan_elf, 'SQLite database': _scan_sqlite,
+    'UTF-8 text with BOM': _scan_text('utf-8', 3), 'UTF-16LE text': _scan_text('utf-16-le', 2),
+    'XML': _scan_text('utf-8', latin1_ok=True), 'RTF': _scan_text('utf-8', latin1_ok=True),
+}
+
+STRUCTURE_SAMPLE_MIN = 64
+
+def structure_ok(label, data, total, final):
+    fn = STRUCTURE_SCANS.get(label)
+    if fn is None:
+        return True
+    if not final and len(data) < STRUCTURE_SAMPLE_MIN:
+        # Too little to judge. sample_check never gets here (its sample is
+        # VERIFY_SAMPLE_MIN bytes or the file goes straight to stage 3).
+        return True
+    try:
+        return bool(fn(data, total, final))
+    except Exception:
+        return False
 
 def validate_plaintext(pt):
     label, _, strong = identify_ex(pt[:16])
@@ -1409,13 +1821,15 @@ def validate_plaintext(pt):
         if _valid_plain_text(pt):
             return (True, 'plain text')
         return (False, None)
+    if not structure_ok(label, pt, len(pt), True):
+        return (False, label)
     fn = VALIDATORS.get(label)
     if fn is not None:
         try:
             return (bool(fn(pt)), label)
         except Exception:
             return (False, label)
-    return (strong, label)
+    return (strong or label in STRUCTURE_SCANS, label)
 
 def file_size(path):
     try:
@@ -2623,7 +3037,64 @@ def probe_set(files, max_probes=4):
         out.append((blk, pick[0]))
     return out
 
+# A candidate key is confirmed in three stages, cheapest first, each run
+# only for a candidate that passed the one before:
+#   1. the first block decrypts to a known file signature (the callers do
+#      this, on the GPU or in _worker_chunk);
+#   2. sample_check: the last block has valid PKCS#5 padding and the first
+#      1% of the file, VERIFY_SAMPLE_MIN bytes at the least, passes the
+#      format's structure scan. The floor is just over 64 KiB because that
+#      is the most a length field of two bytes (JPEG segments, ZIP names)
+#      can skip, so the scan always sees where the next field must start;
+#   3. the whole file decrypts and validates (decrypt_file).
+# Stage 1 alone is a 1 in 2^24 event for a wrong key and a big search tries
+# billions of candidates, so stages 2 and 3 are what keep a wrong key from
+# being reported. Stage 2 exists so a multi-gigabyte probe is not decrypted
+# end to end for each of those chance hits.
+VERIFY_SAMPLE_FRACTION = 0.01
+VERIFY_SAMPLE_MIN = 65536 + 16
+
+def sample_check(key_string, path):
+    """Stage 2. False only when key_string is certainly wrong for path.
+    Files it cannot judge (GCM, odd lengths, small enough that stage 3
+    reads them whole anyway, read errors) pass on to stage 3."""
+    if is_tagged_gcm(path):
+        return True
+    size = file_size(path)
+    if not ecb_shaped(size):
+        return True
+    n = max(VERIFY_SAMPLE_MIN, int(size * VERIFY_SAMPLE_FRACTION))
+    n -= n % 16
+    if n >= size:
+        return True
+    if _dec_blocks is None:
+        _init_backend()
+    kb = key_bytes(key_string)
+    try:
+        with open(long_path(path), 'rb') as fh:
+            # The padding first: one block, and 255 wrong keys in 256 stop here.
+            fh.seek(size - 16)
+            last = _read_exact(fh, 16)
+            if len(last) != 16:
+                return True
+            tail = _dec_blocks(kb, last)
+            if strip_pkcs5(tail) is None:
+                return False
+            fh.seek(0)
+            head = _read_exact(fh, n)
+    except OSError:
+        return True
+    if len(head) != n:
+        return True
+    pt = _dec_blocks(kb, head)
+    label = identify_ex(pt[:16])[0]
+    if label is None:
+        return _scan_text('utf-8')(pt, size - tail[-1], False)
+    return structure_ok(label, pt, size - tail[-1], False)
+
 def confirm_key(key_string, path):
+    if not sample_check(key_string, path):
+        return False
     pt, verified, _ = decrypt_file(path, key_string, verify=True)
     return pt is not None and verified
 _WORKER_PROBES = []
@@ -2832,11 +3303,26 @@ def sweep(files, plan, workers=1, limit=None, quiet=False, chunk_size=65536, che
     _ckpt_clear(checkpoint)
     return ([], tried)
 
+def best_ecb_key(path, keys):
+    """Of several keys that each look like they open path, the one whose
+    whole file verifies, else the first. With several keys in play a wrong
+    one can claim a file by chance (a 2 byte signature in its first block is
+    1 in 65,536, valid padding 1 in 256), so a claim is not proof."""
+    for k in keys:
+        if confirm_key(k, path):
+            return k
+    return keys[0]
+
 def map_keys_to_files(files, keys):
-    mapping = {}
+    """{key: [files]} for found ECB keys, each file under one key only.
+
+    A file goes to a key whose first block opens to a file signature; files
+    no key does that for go to a key that leaves valid padding. Where more
+    than one key qualifies, the one that verifies the whole file wins
+    (best_ecb_key)."""
+    claims = collections.OrderedDict()
     for k in keys:
         kb = key_bytes(k)
-        hits = []
         for p in files:
             try:
                 with open(long_path(p), 'rb') as fh:
@@ -2844,30 +3330,50 @@ def map_keys_to_files(files, keys):
             except OSError:
                 continue
             if len(blk) == 16 and identify(_dec_blocks(kb, blk))[0]:
-                hits.append(p)
-        if hits:
-            mapping[k] = hits
-    covered = set()
-    for hits in mapping.values():
-        covered.update(hits)
-    for k in mapping:
-        kb = key_bytes(k)
-        for p in files:
-            if p in covered:
-                continue
-            try:
-                with open(long_path(p), 'rb') as fh:
-                    ct = fh.read()
-            except OSError:
-                continue
-            if not ct or len(ct) % 16:
-                continue
-            pt = strip_pkcs5(_dec_blocks(kb, ct))
-            if pt is None or padded_length(len(pt)) != len(ct):
-                continue
-            mapping[k].append(p)
-            covered.add(p)
-    return mapping
+                claims.setdefault(p, []).append(k)
+    padded = collections.OrderedDict()
+    for p in files:
+        if p in claims:
+            continue
+        try:
+            with open(long_path(p), 'rb') as fh:
+                ct = fh.read()
+        except OSError:
+            continue
+        if not ct or len(ct) % 16:
+            continue
+        for k in keys:
+            pt = strip_pkcs5(_dec_blocks(key_bytes(k), ct))
+            if pt is not None and padded_length(len(pt)) == len(ct):
+                padded.setdefault(p, []).append(k)
+    owner = {}
+    for group in (claims, padded):
+        for p, ks in group.items():
+            owner[p] = ks[0] if len(ks) == 1 else best_ecb_key(p, ks)
+    mapping = collections.OrderedDict((k, []) for k in keys)
+    for p in files:
+        if p in owner:
+            mapping[owner[p]].append(p)
+    return dict(((k, v) for k, v in mapping.items() if v))
+
+def retry_other_keys(path, first, keys, scheme, res):
+    """Recovery-time second chance for an ECB file whose own key did not
+    verify it: the first other found key that does wins. Otherwise the
+    first key's result stands, or, if that did not even decrypt, the first
+    other key that does (it is then saved only on the same terms as any
+    unverified file). Returns (plaintext, verified, error, key)."""
+    fallback = (res, first) if res[0] is not None else None
+    for k in keys:
+        if k == first:
+            continue
+        pt, ver, err = decrypt_file(path, k, verify=True, scheme=scheme)
+        if ver:
+            return (pt, ver, err, k)
+        if fallback is None and pt is not None:
+            fallback = ((pt, ver, err), k)
+    if fallback is not None:
+        return fallback[0] + (fallback[1],)
+    return res + (first,)
 
 def find_all_keys(files, plan, workers=1, limit=None, quiet=False, max_passes=8, checkpoint=None, on_tier_start=None, gpu=None, license_key=None, on_part=None):
     mapping = {}
@@ -5120,11 +5626,14 @@ def run_once(argv):
                         head = fh.read(_DETECT_HEAD)
                 else:
                     pt, verified, err = decrypt_file(path, key_string, verify=not forced, scheme=scheme)
+                    use_key = key_string
+                    if not verified and not forced and len(mapping) > 1:
+                        pt, verified, err, use_key = retry_other_keys(path, key_string, list(mapping), scheme, (pt, verified, err))
                     if pt is None:
                         problem(path, err)
                         failed += 1
                         continue
-                    allow = args.keep_unverified or (key_string in proven and (not args.strict))
+                    allow = args.keep_unverified or (use_key in proven and (not args.strict))
                     if not verified and (not forced) and (not allow):
                         problem(path, err or 'unverified')
                         failed += 1

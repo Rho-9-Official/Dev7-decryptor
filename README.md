@@ -476,11 +476,28 @@ in every 65,536 guesses. So every recovery is checked against the real
 structure of the file before it counts:
 
 * PKCS#5 padding parses and the recovered length agrees with the ciphertext
-* PNG chunk CRCs, JPEG and GIF terminators, BMP length fields, ZIP central
-  directories, gzip trailers, PE headers, ID3 sizes, OLE2 headers
+* the file's structure is walked past its signature: every PNG chunk CRC,
+  the JPEG marker chain and terminator, the GIF block chain, BMP header and
+  length fields, the ZIP first entry (it must inflate) and central directory,
+  every gzip member decompressed with its CRC-32 and length checked, PE and
+  OLE2 headers, 7-Zip and RAR header CRCs, FLAC metadata, OGG pages, MP4 and
+  RIFF box/chunk chains, ELF and SQLite headers, and MP3 frames (with or
+  without an ID3 tag)
 * plain text is validated by decoding as UTF-8 with a printable character
   ratio, which is safe because a wrong key yields uniformly random bytes and
   random bytes of any real length are valid UTF-8 with vanishing probability
+
+While searching for a key, a candidate is confirmed in three stages,
+cheapest first: the first block shows a file signature; then the last
+block's padding and the first 1% of the file (at least 64 KiB) pass the
+checks above; then the whole file does. A wrong key is almost always turned
+down at the second stage, so a large probe file is not decrypted end to end
+for every chance hit.
+
+When a folder was encrypted under more than one key (the malware was run
+more than once on the machine), each file is given to
+the one key that verifies it. A file its key does not verify is tried with
+the other keys found before it is given up on.
 
 For the newer AES-GCM files (see below) none of that is needed: the 128-bit
 authentication tag either matches or it does not, and a match proves the key
