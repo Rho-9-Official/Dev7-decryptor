@@ -2,6 +2,46 @@
 
 All notable changes to unmicro, the Dev7 / Micro (`.cryptedmicro`) decryptor.
 
+## 5.2.1
+
+### Changed
+- **License key.** 5.2.1 is sealed under a new key; the 5.2.0 key does not
+  open it. The key list itself is unchanged (115 recovered keys).
+- **Candidate keys are confirmed in three stages.** First block signature,
+  then a sample (the last block's padding plus the first 1% of the file, at
+  least 64 KiB), then the whole file. A wrong key is almost always turned
+  down by the sample, so a multi-gigabyte probe is no longer decrypted end to
+  end for each chance hit. The sample check only says no when the bytes are
+  certainly not the format; anything cut short or unjudgeable goes on to the
+  whole-file check.
+
+### Fixed
+- **A wrong key can no longer pass as the right one on a gzip file.** The
+  gzip check looked only at the three header bytes, so a key that happened
+  to turn the first block into `1f 8b 08` (about 1 in 2^24 tries) and left
+  valid padding (1 in 256) was reported as found and "verified" while the
+  rest of the file was noise. Over a search of billions of candidates that
+  happens. The whole gzip stream is now decompressed and its CRC-32 and
+  length checked, member by member. Reported by a user by email.
+- **Other formats checked past their signature as well.** ZIP (first entry
+  inflates, central directory where the end record says), PNG (every chunk
+  CRC), JPEG (marker chain), GIF (block chain), BMP, PDF, PE, OLE2, 7-Zip
+  and RAR (header CRCs), FLAC, OGG, Matroska, MP4, RIFF, ELF, SQLite and the
+  text types (printable). Several of these were accepted on the signature
+  alone before.
+- **Folders encrypted under more than one key.** A wrong key could claim a
+  file by chance (its first block showing a two byte signature such as `BM`
+  or `MZ`, about 1 in 13,000 per file), and the file then went to that key
+  alone: recovery failed it, or saved noise if the padding also happened to
+  be valid, and never tried the right key. Each file now goes to one key,
+  the one that verifies it when several claim it, and a file its key does
+  not verify is tried with the other keys found before it is given up on.
+- **MP3s without an ID3 tag now verify.** The `ff fb` signature was checked
+  as if it had to start with `ID3`, so it never passed. MPEG-2 and 2.5 Layer
+  III (`ff f3`, `ff e3`, what encoders use at low bitrates) and CRC-protected
+  frames were not recognised at all. All are now checked by walking the
+  first frames.
+
 ## 5.2.0
 
 ### Changed

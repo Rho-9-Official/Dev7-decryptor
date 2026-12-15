@@ -52,9 +52,17 @@ KEY = 'fixture-key-31'
 
 
 def jpeg(n):
-    """A structurally valid JPEG-shaped plaintext of exactly n bytes."""
-    body = b'\xff\xd8\xff\xe0' + b'\x00\x10JFIF\x00' + os.urandom(max(0, n - 13))
-    return (body[:n - 2] + b'\xff\xd9')
+    """A structurally valid JPEG-shaped plaintext of exactly n bytes: SOI,
+    a whole JFIF APP0 segment, a scan header, scan data (byte-stuffed, as
+    in a real file) and EOI. The marker chain has to be real because the
+    key check walks it."""
+    # The pixel density (bytes 14-17) is random so that, as with real
+    # photos, two fixtures rarely share a first block (ECB would make
+    # their first ciphertext blocks equal and probe_set would group them).
+    head = (b'\xff\xd8' + b'\xff\xe0\x00\x10JFIF\x00\x01\x01\x01' + os.urandom(4) + b'\x00\x00'
+            + b'\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00')
+    scan = os.urandom(max(0, n)).replace(b'\xff', b'\xff\x00')
+    return (head + scan)[:n - 2] + b'\xff\xd9'
 
 
 def make_gcm(path, key, pt):
