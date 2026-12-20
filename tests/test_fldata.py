@@ -46,13 +46,12 @@ class FlBase(Base):
     def setUp(self):
         Base.setUp(self)
         unmicro._V2_HEAD_CACHE.clear()
-        for name in ('FLDATA_KDF_ITERS', 'V2_KDF_ITERS'):
-            patch = mock.patch.object(unmicro, name, FAST_ITERS)
+        # Round counts are formats data since 5.3; stopping the patches also
+        # undoes any --fldata-salt a test applied.
+        for name in ('FLDATAV1', 'MICRO_V2'):
+            patch = unmicro.patch_format(name, rounds=FAST_ITERS)
             patch.start()
             self.addCleanup(patch.stop)
-        patch = mock.patch.object(unmicro, 'FLDATA_SALT', unmicro.FLDATA_SALT)
-        patch.start()
-        self.addCleanup(patch.stop)
 
     def fl(self, name, key=KEY, n=5001):
         path = self.p(name)
@@ -180,7 +179,7 @@ class Format(FlBase):
         self.assertEqual(remaining, [])
 
     def test_real_parameters(self):
-        with mock.patch.object(unmicro, 'FLDATA_KDF_ITERS', 150000):
+        with unmicro.patch_format('FLDATAV1', rounds=150000):
             pt = gif(3001)
             path = self.p('real.gif.crpyted')
             make_fldata(path, KEY, pt, iters=150000)

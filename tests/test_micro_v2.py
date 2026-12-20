@@ -48,7 +48,7 @@ class V2Base(Base):
     def setUp(self):
         Base.setUp(self)
         unmicro._V2_HEAD_CACHE.clear()
-        patch = mock.patch.object(unmicro, 'V2_KDF_ITERS', FAST_ITERS)
+        patch = unmicro.patch_format('MICRO_V2', rounds=FAST_ITERS)
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -129,7 +129,7 @@ class Format(V2Base):
         self.assertEqual(remaining, [])
 
     def test_real_parameters(self):
-        with mock.patch.object(unmicro, 'V2_KDF_ITERS', 750000):
+        with unmicro.patch_format('MICRO_V2', rounds=750000):
             pt = gif(3001)
             path = self.p('real.gif.cryptedmicro')
             make_v2(path, KEY, pt, iters=750000)

@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "notes": "unmicro AES-GCM formats. Every format is AES-GCM with a 12-byte IV and a 16-byte tag at the end, no AAD, the typed key as UTF-8. A file is: tag | stored salt (salt_len bytes) | IV | ciphertext | GCM tag. kdf is either {type: pbkdf2, hash, rounds, salt} where salt is stored, xor:HEX (stored salt XOR HEX), fixed:HEX (not stored), append:HEX (stored then HEX) or prepend:HEX (HEX then stored), or {type: digest, hash} (the key is the hash of the typed key). Put an edited copy next to the program, or pass it with --formats; an entry with the same tag replaces the shipped one. The original ECB format is not an AES-GCM format and is not described here.",
+  "formats": [
+    {
+      "name": "untagged",
+      "tag": "",
+      "salt_len": 16,
+      "iv_len": 12,
+      "key_len": 32,
+      "kdf": {"type": "pbkdf2", "hash": "sha256", "rounds": 600000, "salt": "stored"},
+      "extensions": [".cryptedmicro"],
+      "bot": "Dev7 (Micro)",
+      "notes": "First !micro GCM build: no header tag, the file starts with its salt."
+    },
+    {
+      "name": "MICRO_V2",
+      "tag": "MICRO_V2",
+      "salt_len": 16,
+      "iv_len": 12,
+      "key_len": 32,
+      "kdf": {"type": "pbkdf2", "hash": "sha512", "rounds": 750000, "salt": "xor:7e9a1f4cd3568b2e1144f039ac6705be"},
+      "extensions": [".cryptedmicro"],
+      "bot": "Dev7 (Micro)",
+      "notes": "Seen from 2026-11. The stored salt is masked before PBKDF2."
+    },
+    {
+      "name": "FLDATAV1",
+      "tag": "FLDATAV1",
+      "salt_len": 0,
+      "iv_len": 12,
+      "key_len": 32,
+      "kdf": {"type": "pbkdf2", "hash": "sha512", "rounds": 150000, "salt": "fixed:a37fc2915ed804bb62f31a873dc5490ef72c6b38a19d5074"},
+      "extensions": [".crpyted"],
+      "bot": "Dev7 (OctopusWarrior builds)",
+      "notes": "2026-11. The salt is a constant of the build; --fldata-salt replaces it."
+    },
+    {
+      "name": "MCRV3XK9",
+      "tag": "MCRV3XK9",
+      "salt_len": 16,
+      "iv_len": 12,
+      "key_len": 32,
+      "kdf": {"type": "pbkdf2", "hash": "sha512", "rounds": 1000000, "salt": "append:8f3ad2715be4960caa7f1863d92eb5416c90f724e85d1b833ca6770fde5992b0"},
+      "extensions": [".dev7gang"],
+      "bot": "Dev7 (newest build)",
+      "notes": "PBKDF2 over the stored salt followed by a constant of the build."
+    },
+    {
+      "name": "YULI",
+      "tag": "YULI",
+      "salt_len": 0,
+      "iv_len": 12,
+      "key_len": 32,
+      "kdf": {"type": "digest", "hash": "sha256"},
+      "extensions": [".yuli"],
+      "bot": "LarpStealer (Dev7 spinoff)",
+      "notes": "Bot commands !larp <key> and !unlarp <key>. The key is SHA-256 of the whole typed key, spaces included; 32 bytes of overhead per file."
+    }
+  ]
+}

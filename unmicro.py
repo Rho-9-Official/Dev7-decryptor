@@ -6,6 +6,7 @@ import getpass
 import hashlib
 import hmac as _hmac
 import itertools
+import json
 import os
 import re
 import string
@@ -28,36 +29,32 @@ except Exception:
     FILETYPE_VERSION = None
 VERSION = '5.2.1'
 EXT = '.cryptedmicro'
-# The OctopusWarrior builds of the bot (2026-11) name their files
-# <name>.crpyted (sic). Every name this tool looks for, longest first.
+# Every name this tool looks for, longest first. It is not a fixed list: it
+# is rebuilt from the formats data (each format names the extensions its bot
+# writes) and from any extension learned from the files in this run. It is
+# the fast path only; see learn_extensions() for how a new one is found.
 EXTS = (EXT, '.crpyted')
 WINDOWS = os.name == 'nt'
-# Newer !micro builds (AES-256-GCM). Same .cryptedmicro extension, so the
-# format is told apart per file: salt(16) | iv(12) | ciphertext | tag(16),
-# key = PBKDF2-HMAC-SHA256(typed key as UTF-8, salt, 600000, 32 bytes).
-GCM_SALT_LEN = 16
+# Structure every AES-GCM format shares: a 12-byte IV after the tag and any
+# stored salt, and a 16-byte GCM tag at the end. Everything else about a
+# format (its header tag, stored salt and key settings) is data, read from
+# formats.json; see "Formats as data" below.
 GCM_IV_LEN = 12
 GCM_TAG_LEN = 16
+# The names below mirror the shipped values of the first formats, for the
+# messages, the GPU self-test and older callers. They are refreshed from the
+# formats data whenever it changes (_sync_legacy_constants) and nothing reads
+# them to decrypt a file: every file goes through its GcmFormat.
+GCM_SALT_LEN = 16
 GCM_OVERHEAD = GCM_SALT_LEN + GCM_IV_LEN + GCM_TAG_LEN
 GCM_MIN_LEN = GCM_OVERHEAD
 GCM_KDF_ITERS = 600000
 GCM_KDF_HASH = 'sha256'
-# Later !micro builds (seen in the bot from 2026-11) tag the file instead:
-# "MICRO_V2" | salt(16) | iv(12) | ciphertext | tag(16), key =
-# PBKDF2-HMAC-SHA512(typed key as UTF-8, stored salt XOR V2_SALT_MASK,
-# 750000, 32 bytes). The mask is a constant of the bot (same in every
-# build seen so far), applied before the salt reaches PBKDF2.
 V2_MAGIC = b'MICRO_V2'
 V2_SALT_MASK = bytes.fromhex('7e9a1f4cd3568b2e1144f039ac6705be')
 V2_KDF_ITERS = 750000
 V2_KDF_HASH = 'sha512'
 GCM_V2_MIN_LEN = len(V2_MAGIC) + 16 + 12 + 16
-# The OctopusWarrior builds (2026-11) write <name>.crpyted as
-# "FLDATAV1" | iv(12) | ciphertext | tag(16), key =
-# PBKDF2-HMAC-SHA512(typed key as UTF-8, FLDATA_SALT, 150000, 32 bytes).
-# The salt is a constant of the build and is not stored in the file, so a
-# key stretch done once serves every file of that build. --fldata-salt
-# replaces it for a build that carries a different one.
 FLDATA_MAGIC = b'FLDATAV1'
 FLDATA_SALT = bytes.fromhex('a37fc2915ed804bb62f31a873dc5490ef72c6b38a19d5074')
 FLDATA_KDF_ITERS = 150000
@@ -115,6 +112,598 @@ TURKISH_UPPER = 'ÇĞİÖŞÜ'
 DIGITS = '0123456789'
 LICENSE_ENV = 'UNMICRO_LICENSE'
 LICENSE_CONTACT = 'recon@rho-9.com'
+
+# ---------------------------------------------------------------------------
+# Formats as data
+#
+# Every AES-GCM format this tool opens is described by data, not code: its
+# header tag, how many salt bytes it stores, and how the typed key becomes
+# the AES key. The shipped formats live in formats.json (the copy below is
+# the same file, built in so a bare unmicro.py works on its own). A
+# formats.json next to the program, or any file given with --formats, adds
+# formats or replaces a shipped one with the same tag, so a new build of the
+# bot needs a data update rather than a release. Formats learned from the
+# files during a run (see resolve_formats) join the same list, and
+# --save-formats writes them out.
+#
+# A file in any format is: tag | stored salt | IV(12) | ciphertext | tag(16).
+# ---------------------------------------------------------------------------
+FORMATS_FILE = 'formats.json'
+FORMATS_SCHEMA = 1
+# Stored salt lengths tried when a layout has to be inferred from the files.
+STORED_SALT_LENS = (0, 8, 16, 24, 32, 48, 64)
+FORMAT_TAG_MAX = 32
+_FORMAT_KEYS = ('name', 'tag', 'tag_hex', 'salt_len', 'iv_len', 'key_len', 'kdf', 'extensions', 'bot', 'notes', 'matched_from')
+_EXT_SHAPE = re.compile(r'^\.[A-Za-z0-9_-]{1,24}$')
+_SALT_RULES = ('stored', 'xor', 'fixed', 'append', 'prepend')
+
+_BUILTIN_FORMATS_JSON = r'''{
+  "schema": 1,
+  "notes": "unmicro AES-GCM formats. Every format is AES-GCM with a 12-byte IV and a 16-byte tag at the end, no AAD, the typed key as UTF-8. A file is: tag | stored salt (salt_len bytes) | IV | ciphertext | GCM tag. kdf is either {type: pbkdf2, hash, rounds, salt} where salt is stored, xor:HEX (stored salt XOR HEX), fixed:HEX (not stored), append:HEX (stored then HEX) or prepend:HEX (HEX then stored), or {type: digest, hash} (the key is the hash of the typed key). Put an edited copy next to the program, or pass it with --formats; an entry with the same tag replaces the shipped one. The original ECB format is not an AES-GCM format and is not described here.",
+  "formats": [
+    {
+      "name": "untagged",
+      "tag": "",
+      "salt_len": 16,
+      "iv_len": 12,
+      "key_len": 32,
+      "kdf": {"type": "pbkdf2", "hash": "sha256", "rounds": 600000, "salt": "stored"},
+      "extensions": [".cryptedmicro"],
+      "bot": "Dev7 (Micro)",
+      "notes": "First !micro GCM build: no header tag, the file starts with its salt."
+    },
+    {
+      "name": "MICRO_V2",
+      "tag": "MICRO_V2",
+      "salt_len": 16,
+      "iv_len": 12,
+      "key_len": 32,
+      "kdf": {"type": "pbkdf2", "hash": "sha512", "rounds": 750000, "salt": "xor:7e9a1f4cd3568b2e1144f039ac6705be"},
+      "extensions": [".cryptedmicro"],
+      "bot": "Dev7 (Micro)",
+      "notes": "Seen from 2026-11. The stored salt is masked before PBKDF2."
+    },
+    {
+      "name": "FLDATAV1",
+      "tag": "FLDATAV1",
+      "salt_len": 0,
+      "iv_len": 12,
+      "key_len": 32,
+      "kdf": {"type": "pbkdf2", "hash": "sha512", "rounds": 150000, "salt": "fixed:a37fc2915ed804bb62f31a873dc5490ef72c6b38a19d5074"},
+      "extensions": [".crpyted"],
+      "bot": "Dev7 (OctopusWarrior builds)",
+      "notes": "2026-11. The salt is a constant of the build; --fldata-salt replaces it."
+    },
+    {
+      "name": "MCRV3XK9",
+      "tag": "MCRV3XK9",
+      "salt_len": 16,
+      "iv_len": 12,
+      "key_len": 32,
+      "kdf": {"type": "pbkdf2", "hash": "sha512", "rounds": 1000000, "salt": "append:8f3ad2715be4960caa7f1863d92eb5416c90f724e85d1b833ca6770fde5992b0"},
+      "extensions": [".dev7gang"],
+      "bot": "Dev7 (newest build)",
+      "notes": "PBKDF2 over the stored salt followed by a constant of the build."
+    },
+    {
+      "name": "YULI",
+      "tag": "YULI",
+      "salt_len": 0,
+      "iv_len": 12,
+      "key_len": 32,
+      "kdf": {"type": "digest", "hash": "sha256"},
+      "extensions": [".yuli"],
+      "bot": "LarpStealer (Dev7 spinoff)",
+      "notes": "Bot commands !larp <key> and !unlarp <key>. The key is SHA-256 of the whole typed key, spaces included; 32 bytes of overhead per file."
+    }
+  ]
+}'''
+
+
+class FormatError(ValueError):
+    """A formats file that cannot be used, with the file, the entry and
+    what is wrong with it in the message."""
+
+
+# What the key derivation is for one file: for PBKDF2 the hash, round count
+# and the salt as PBKDF2 sees it (already unmasked or extended by the
+# format's salt rule); for a plain digest, kind 'digest' and the hash. dklen
+# is the AES key length. A bare salt (bytes) anywhere a GcmKdf is expected
+# means the untagged format.
+GcmKdf = collections.namedtuple('GcmKdf', 'hash iters salt kind dklen', defaults=('pbkdf2', 32))
+
+
+class GcmFormat(object):
+    """One AES-GCM format, built from a formats.json entry."""
+    __slots__ = ('name', 'magic', 'salt_len', 'iv_len', 'key_len', 'kdf_type', 'hash', 'rounds', 'salt_rule',
+                 'salt_const', 'extensions', 'bot', 'notes', 'source', 'matched_from')
+
+    def __init__(self, name, magic, salt_len, kdf_type, hash, rounds=0, salt_rule='stored', salt_const=b'',
+                 iv_len=GCM_IV_LEN, key_len=32, extensions=(), bot='', notes='', source='', matched_from=''):
+        self.name = name
+        self.magic = bytes(magic)
+        self.salt_len = int(salt_len)
+        self.iv_len = iv_len
+        self.key_len = key_len
+        self.kdf_type = kdf_type
+        self.hash = hash
+        self.rounds = int(rounds)
+        self.salt_rule = salt_rule
+        self.salt_const = bytes(salt_const)
+        self.extensions = tuple(extensions)
+        self.bot = bot
+        self.notes = notes
+        self.source = source
+        self.matched_from = matched_from
+
+    @property
+    def min_len(self):
+        """The smallest whole file: tag, stored salt, IV and GCM tag, with an
+        empty plaintext."""
+        return len(self.magic) + self.salt_len + self.iv_len + GCM_TAG_LEN
+
+    @property
+    def tagged(self):
+        return bool(self.magic)
+
+    @property
+    def fast(self):
+        """A plain digest of the key: no salt, no stretch, so a guess costs
+        one hash and one tag check."""
+        return self.kdf_type == 'digest'
+
+    def kdf(self, stored_salt=b''):
+        if self.kdf_type == 'digest':
+            return GcmKdf(self.hash, 0, b'', 'digest', self.key_len)
+        stored = bytes(stored_salt)
+        rule, const = self.salt_rule, self.salt_const
+        if rule == 'stored':
+            salt = stored
+        elif rule == 'xor':
+            salt = bytes(a ^ const[i % len(const)] for i, a in enumerate(stored))
+        elif rule == 'fixed':
+            salt = const
+        elif rule == 'append':
+            salt = stored + const
+        else:
+            salt = const + stored
+        return GcmKdf(self.hash, self.rounds, salt, 'pbkdf2', self.key_len)
+
+    def describe(self):
+        if self.fast:
+            how = 'key = %s of the typed key' % self.hash.upper()
+        else:
+            salt = {'stored': 'the stored salt', 'xor': 'the stored salt masked', 'fixed': "the build's fixed salt",
+                    'append': 'the stored salt plus a build constant', 'prepend': 'a build constant plus the stored salt'}[self.salt_rule]
+            how = 'PBKDF2-%s at %s rounds over %s' % (self.hash.upper(), fmt_count(self.rounds), salt)
+        tag = ('tag %s' % tag_text(self.magic)) if self.magic else 'no tag'
+        return '%s, %d-byte stored salt, %s' % (tag, self.salt_len, how)
+
+    def to_json(self):
+        d = collections.OrderedDict()
+        d['name'] = self.name
+        if all(0x20 <= b < 0x7f for b in self.magic):
+            d['tag'] = self.magic.decode('ascii')
+        else:
+            d['tag_hex'] = self.magic.hex()
+        d['salt_len'] = self.salt_len
+        d['iv_len'] = self.iv_len
+        d['key_len'] = self.key_len
+        if self.fast:
+            d['kdf'] = collections.OrderedDict([('type', 'digest'), ('hash', self.hash)])
+        else:
+            rule = self.salt_rule if self.salt_rule == 'stored' else '%s:%s' % (self.salt_rule, self.salt_const.hex())
+            d['kdf'] = collections.OrderedDict([('type', 'pbkdf2'), ('hash', self.hash), ('rounds', self.rounds), ('salt', rule)])
+        d['extensions'] = list(self.extensions)
+        if self.bot:
+            d['bot'] = self.bot
+        if self.notes:
+            d['notes'] = self.notes
+        if self.matched_from:
+            d['matched_from'] = self.matched_from
+        return d
+
+    def replace(self, **changes):
+        kw = dict((k, getattr(self, k)) for k in self.__slots__)
+        kw.update(changes)
+        out = GcmFormat(kw.pop('name'), kw.pop('magic'), kw.pop('salt_len'), kw.pop('kdf_type'), kw.pop('hash'), **kw)
+        _check_format(out, out.source or 'changed format', out.name)
+        return out
+
+    def __repr__(self):
+        return 'GcmFormat(%s: %s)' % (self.name, self.describe())
+
+
+# Older name; code that unpacked a layout reads the same attributes.
+GcmLayout = GcmFormat
+
+
+def tag_text(magic):
+    """A header tag for people: the text where it is printable, else hex."""
+    if magic and all(0x20 <= b < 0x7f for b in magic):
+        return '"%s"' % magic.decode('ascii')
+    return 'hex %s' % bytes(magic).hex()
+
+
+def _pbkdf2_hash_ok(name):
+    try:
+        hashlib.pbkdf2_hmac(name, b'', b'', 1, 16)
+        return True
+    except (ValueError, TypeError):
+        return False
+
+
+def _check_format(fmt, source, name):
+    def bad(msg):
+        raise FormatError('%s: %s: %s' % (source, name, msg))
+    if len(fmt.magic) > FORMAT_TAG_MAX:
+        bad('the tag is %d bytes; at most %d are supported' % (len(fmt.magic), FORMAT_TAG_MAX))
+    if not 0 <= fmt.salt_len <= 64:
+        bad('salt_len must be from 0 to 64, not %r' % fmt.salt_len)
+    if fmt.iv_len != GCM_IV_LEN:
+        bad('iv_len must be 12 (every GCM format so far uses a 12-byte IV)')
+    if fmt.key_len != 32:
+        bad('key_len must be 32: this build opens AES-256 only')
+    if fmt.kdf_type == 'digest':
+        try:
+            size = hashlib.new(fmt.hash).digest_size
+        except (ValueError, TypeError):
+            bad('kdf.hash %r is not a hash this Python knows' % fmt.hash)
+        if not size or size < fmt.key_len:
+            bad('kdf.hash %s gives %s bytes, fewer than key_len %d' % (fmt.hash, size, fmt.key_len))
+        return
+    if fmt.kdf_type != 'pbkdf2':
+        bad('kdf.type must be "pbkdf2" or "digest", not %r' % fmt.kdf_type)
+    if not _pbkdf2_hash_ok(fmt.hash):
+        bad('kdf.hash %r cannot be used with PBKDF2 here' % fmt.hash)
+    if fmt.rounds < 1:
+        bad('kdf.rounds must be 1 or more')
+    if fmt.salt_rule in ('stored', 'xor', 'append', 'prepend') and fmt.salt_len == 0:
+        bad('kdf.salt "%s" needs a stored salt, but salt_len is 0 (for a salt that is not in the file use fixed:HEX)' % fmt.salt_rule)
+    if fmt.salt_rule == 'fixed' and fmt.salt_len:
+        bad('kdf.salt is fixed, so salt_len must be 0 (the file stores no salt)')
+    if fmt.salt_rule != 'stored' and not fmt.salt_const:
+        bad('kdf.salt "%s" needs hex bytes after the colon' % fmt.salt_rule)
+
+
+def _parse_format(obj, source, index):
+    where = 'formats[%d]' % index
+    if not isinstance(obj, dict):
+        raise FormatError('%s: %s: each format must be an object' % (source, where))
+    name = obj.get('name') or obj.get('tag') or where
+    if not isinstance(name, str):
+        name = where
+    label = '%s (%s)' % (where, name)
+
+    def bad(msg):
+        raise FormatError('%s: %s: %s' % (source, label, msg))
+    unknown = [k for k in obj if k not in _FORMAT_KEYS]
+    if unknown:
+        bad('unknown field(s) %s; the fields are %s' % (', '.join(sorted(unknown)), ', '.join(_FORMAT_KEYS)))
+    if 'tag' in obj and 'tag_hex' in obj:
+        bad('give tag or tag_hex, not both')
+    if 'tag' in obj:
+        tag = obj['tag']
+        if not isinstance(tag, str) or any(not 0x20 <= ord(c) < 0x7f for c in tag):
+            bad('tag must be printable ASCII text (use tag_hex for other bytes)')
+        magic = tag.encode('ascii')
+    elif 'tag_hex' in obj:
+        try:
+            magic = bytes.fromhex(str(obj['tag_hex']))
+        except ValueError:
+            bad('tag_hex must be hex')
+    else:
+        bad('needs a tag ("" for a format with no header tag)')
+
+    def whole(key, default):
+        v = obj.get(key, default)
+        if isinstance(v, bool) or not isinstance(v, int):
+            bad('%s must be a whole number, not %r' % (key, v))
+        return v
+    if 'salt_len' not in obj:
+        bad('needs salt_len (0 when the file stores no salt)')
+    salt_len = whole('salt_len', 0)
+    iv_len = whole('iv_len', GCM_IV_LEN)
+    key_len = whole('key_len', 32)
+    kdf = obj.get('kdf')
+    if not isinstance(kdf, dict):
+        bad('needs kdf, e.g. {"type": "pbkdf2", "hash": "sha512", "rounds": 750000, "salt": "stored"} or {"type": "digest", "hash": "sha256"}')
+    kind = kdf.get('type')
+    hash_name = kdf.get('hash')
+    if not isinstance(hash_name, str) or not hash_name:
+        bad('kdf.hash must name a hash, e.g. "sha256"')
+    hash_name = hash_name.lower().replace('-', '')
+    rounds, rule, const = 0, 'stored', b''
+    if kind == 'pbkdf2':
+        extra = [k for k in kdf if k not in ('type', 'hash', 'rounds', 'salt')]
+        if extra:
+            bad('unknown kdf field(s) %s' % ', '.join(sorted(extra)))
+        rounds = kdf.get('rounds')
+        if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 1:
+            bad('kdf.rounds must be a positive whole number, not %r' % (rounds,))
+        spec = kdf.get('salt', 'stored')
+        if not isinstance(spec, str):
+            bad('kdf.salt must be text: stored, xor:HEX, fixed:HEX, append:HEX or prepend:HEX')
+        rule, _, hexpart = spec.partition(':')
+        rule = rule.strip().lower()
+        if rule not in _SALT_RULES or (rule == 'stored') != (not hexpart):
+            bad('kdf.salt must be stored, xor:HEX, fixed:HEX, append:HEX or prepend:HEX, not %r' % spec)
+        try:
+            const = bytes.fromhex(hexpart.strip())
+        except ValueError:
+            bad('kdf.salt %r: the part after the colon must be hex' % spec)
+    elif kind == 'digest':
+        extra = [k for k in kdf if k not in ('type', 'hash')]
+        if extra:
+            bad('a digest kdf has only type and hash; remove %s' % ', '.join(sorted(extra)))
+    else:
+        bad('kdf.type must be "pbkdf2" or "digest", not %r' % (kind,))
+    exts = obj.get('extensions', [])
+    if not isinstance(exts, list) or any(not isinstance(e, str) or not _EXT_SHAPE.match(e) for e in exts):
+        bad('extensions must be a list like [".cryptedmicro"]')
+    for key in ('bot', 'notes', 'matched_from'):
+        if not isinstance(obj.get(key, ''), str):
+            bad('%s must be text' % key)
+    fmt = GcmFormat(name, magic, salt_len, kind, hash_name, rounds, rule, const, iv_len, key_len,
+                    [e.lower() for e in exts], obj.get('bot', ''), obj.get('notes', ''), source, obj.get('matched_from', ''))
+    _check_format(fmt, source, label)
+    return fmt
+
+
+def formats_from_json(text, source):
+    """The formats in one formats.json text. Raises FormatError."""
+    try:
+        data = json.loads(text)
+    except ValueError as e:
+        raise FormatError('%s: not valid JSON (%s)' % (source, e))
+    if not isinstance(data, dict) or not isinstance(data.get('formats'), list):
+        raise FormatError('%s: must be an object with a "formats" list' % source)
+    if data.get('schema', FORMATS_SCHEMA) != FORMATS_SCHEMA:
+        raise FormatError('%s: schema %r is not one this build reads (it reads %d)' % (source, data.get('schema'), FORMATS_SCHEMA))
+    extra = [k for k in data if k not in ('schema', 'notes', 'formats')]
+    if extra:
+        raise FormatError('%s: unknown top-level field(s) %s' % (source, ', '.join(sorted(extra))))
+    out = [_parse_format(obj, source, i) for i, obj in enumerate(data['formats'])]
+    tags = collections.Counter(f.magic for f in out)
+    for magic, n in tags.items():
+        if n > 1:
+            raise FormatError('%s: %d formats share the tag %s; each tag may appear once per file' % (source, n, tag_text(magic) if magic else '"" (untagged)'))
+    return out
+
+
+def builtin_formats_json():
+    return _BUILTIN_FORMATS_JSON
+
+
+_FORMATS = []
+_LEARNED_EXTS = []
+
+
+def active_formats():
+    return list(_FORMATS)
+
+
+def tagged_formats():
+    """Tagged formats, longest tag first, so a tag that starts with another
+    one wins."""
+    return sorted((f for f in _FORMATS if f.magic), key=lambda f: -len(f.magic))
+
+
+def untagged_format():
+    for f in _FORMATS:
+        if not f.magic:
+            return f
+    return None
+
+
+def format_by_name(name):
+    for f in _FORMATS:
+        if f.name == name or f.magic == (name.encode('ascii', 'replace') if isinstance(name, str) else name):
+            return f
+    return None
+
+
+def known_extensions():
+    """Every extension the formats name plus those learned this run,
+    longest first."""
+    seen = []
+    for e in [EXT] + [x for f in _FORMATS for x in f.extensions] + list(_LEARNED_EXTS):
+        if e.lower() not in seen:
+            seen.append(e.lower())
+    return tuple(sorted(seen, key=len, reverse=True))
+
+
+def register_extension(ext):
+    global EXTS
+    ext = ext.lower()
+    if ext not in _LEARNED_EXTS:
+        _LEARNED_EXTS.append(ext)
+    EXTS = known_extensions()
+
+
+def _install_formats(fmts):
+    """Make fmts the active list. Later entries replace earlier ones with
+    the same tag, keeping the earlier one's place."""
+    global EXTS
+    merged = []
+    for f in fmts:
+        at = next((i for i, g in enumerate(merged) if g.magic == f.magic), None)
+        if at is None:
+            merged.append(f)
+        else:
+            merged[at] = f
+    _FORMATS[:] = merged
+    EXTS = known_extensions()
+    # Anything worked out under the old list is stale. (These caches are
+    # made further down; at import the list is installed before they exist.)
+    for name in ('_V2_HEAD_CACHE', '_KDF_CACHE', '_GCM_PROBE_CACHE', '_HEAD_CACHE'):
+        cache = globals().get(name)
+        if cache is not None:
+            cache.clear()
+    _sync_legacy_constants()
+
+
+def _sync_legacy_constants():
+    global GCM_SALT_LEN, GCM_OVERHEAD, GCM_MIN_LEN, GCM_KDF_ITERS, GCM_KDF_HASH, V2_MAGIC, V2_SALT_MASK, V2_KDF_ITERS
+    global V2_KDF_HASH, GCM_V2_MIN_LEN, FLDATA_MAGIC, FLDATA_SALT, FLDATA_KDF_ITERS, FLDATA_KDF_HASH, GCM_FLDATA_MIN_LEN
+    u = untagged_format()
+    if u is not None:
+        GCM_SALT_LEN, GCM_OVERHEAD, GCM_MIN_LEN = u.salt_len, u.min_len, u.min_len
+        if not u.fast:
+            GCM_KDF_ITERS, GCM_KDF_HASH = u.rounds, u.hash
+    v2 = format_by_name('MICRO_V2')
+    if v2 is not None and not v2.fast:
+        V2_MAGIC, V2_KDF_ITERS, V2_KDF_HASH, GCM_V2_MIN_LEN = v2.magic, v2.rounds, v2.hash, v2.min_len
+        if v2.salt_rule == 'xor':
+            V2_SALT_MASK = v2.salt_const
+    fl = format_by_name('FLDATAV1')
+    if fl is not None and not fl.fast:
+        FLDATA_MAGIC, FLDATA_KDF_ITERS, FLDATA_KDF_HASH, GCM_FLDATA_MIN_LEN = fl.magic, fl.rounds, fl.hash, fl.min_len
+        if fl.salt_rule == 'fixed':
+            FLDATA_SALT = fl.salt_const
+
+
+def program_dir():
+    """The folder the program is in: next to the executable when built,
+    else next to unmicro.py."""
+    if getattr(sys, 'frozen', False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def reset_formats():
+    """Back to the shipped formats only, with nothing learned."""
+    global EXTS
+    del _LEARNED_EXTS[:]
+    _install_formats(formats_from_json(_BUILTIN_FORMATS_JSON, 'built-in formats'))
+    EXTS = known_extensions()
+
+
+def load_formats(paths=(), next_to_program=False):
+    """Apply a formats.json next to the program (when next_to_program),
+    then each file in paths, on top of the formats already active (the
+    shipped ones, unless something was loaded or learned before). A later
+    entry replaces an earlier one with the same tag. Returns plain lines
+    saying what each file added or changed; a file that changes nothing
+    says nothing. Raises FormatError, with nothing changed, if any file
+    cannot be used."""
+    fmts = active_formats()
+    shipped = dict((f.magic, f.to_json()) for f in formats_from_json(_BUILTIN_FORMATS_JSON, 'built-in formats'))
+    files = []
+    if next_to_program:
+        here = os.path.join(program_dir(), FORMATS_FILE)
+        if os.path.isfile(here):
+            files.append(here)
+    files.extend(paths or ())
+    report = []
+    changed = False
+    for path in files:
+        try:
+            with open(long_path(path), 'r', encoding='utf-8-sig') as fh:
+                text = fh.read()
+        except OSError as e:
+            raise FormatError('%s: cannot be read (%s)' % (path, e))
+        for f in formats_from_json(text, path):
+            at = next((i for i, g in enumerate(fmts) if g.magic == f.magic), None)
+            if at is None:
+                report.append('%s: new format %s (%s)' % (os.path.basename(path), f.name, f.describe()))
+                fmts.append(f)
+                changed = True
+            elif fmts[at].to_json() != f.to_json():
+                what = 'replaces the shipped' if shipped.get(f.magic) == fmts[at].to_json() else 'replaces'
+                report.append('%s: %s %s (%s)' % (os.path.basename(path), what, f.name, f.describe()))
+                fmts[at] = f
+                changed = True
+    if changed:
+        learned = list(_LEARNED_EXTS)
+        _install_formats(fmts)
+        for e in learned:
+            register_extension(e)
+    return report
+
+
+def register_format(fmt):
+    """Add one format (a learned one) to the active list."""
+    _install_formats(_FORMATS + [fmt])
+
+
+def save_formats(path, fmts, merge=True):
+    """Write fmts as a formats.json. With merge, the entries of a file
+    already at path are kept unless one of fmts has the same tag."""
+    entries = []
+    if merge and os.path.isfile(path):
+        with open(long_path(path), 'r', encoding='utf-8-sig') as fh:
+            entries = [f.to_json() for f in formats_from_json(fh.read(), path)]
+    for f in fmts:
+        d = f.to_json()
+        at = next((i for i, e in enumerate(entries) if e.get('tag', '') == d.get('tag', '') and e.get('tag_hex') == d.get('tag_hex')), None)
+        if at is None:
+            entries.append(d)
+        else:
+            entries[at] = d
+    data = collections.OrderedDict([('schema', FORMATS_SCHEMA), ('notes', 'Saved by unmicro %s.' % VERSION), ('formats', entries)])
+    tmp = path + '.tmp'
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(long_path(folder), exist_ok=True)
+    with open(long_path(tmp), 'w', encoding='utf-8') as fh:
+        json.dump(data, fh, indent=2)
+        fh.write('\n')
+    os.replace(long_path(tmp), long_path(path))
+    return path
+
+
+class _FormatPatch(object):
+    """patch_format(): start()/stop() like a mock patcher, or a with block."""
+
+    def __init__(self, name, changes):
+        self.name, self.changes, self.saved = name, changes, None
+
+    def start(self):
+        old = format_by_name(self.name)
+        if old is None:
+            raise KeyError('no format %r' % self.name)
+        self.saved = list(_FORMATS)
+        _install_formats([f if f is not old else old.replace(**self.changes) for f in _FORMATS])
+        return format_by_name(self.name)
+
+    def stop(self):
+        if self.saved is not None:
+            _install_formats(self.saved)
+            self.saved = None
+
+    def __enter__(self):
+        return self.start()
+
+    def __exit__(self, *exc):
+        self.stop()
+
+
+def patch_format(name, **changes):
+    """Change one active format's fields for a while (rounds, salt_rule,
+    salt_const, ...). Used by --fldata-salt and the tests."""
+    return _FormatPatch(name, changes)
+
+
+def formats_state():
+    """What a worker process needs to see the same formats: on Windows a
+    worker imports the module afresh and would otherwise have only the
+    shipped ones."""
+    return ([f.to_json() for f in _FORMATS], [f.source for f in _FORMATS], list(_LEARNED_EXTS))
+
+
+def apply_formats_state(state):
+    if not state:
+        return
+    entries, sources, exts = state
+    fmts = []
+    for i, (d, src) in enumerate(zip(entries, sources)):
+        fmts.append(_parse_format(d, src or 'worker', i))
+    _install_formats(fmts)
+    for e in exts:
+        register_extension(e)
+
+
+reset_formats()
 
 def setup_console():
     for stream in (sys.stdout, sys.stderr):
@@ -1293,6 +1882,14 @@ def self_test():
     except Exception as exc:
         print('  AES-GCM self-test: FAIL (%s)' % exc)
         return 1
+    # The built-in formats data parses and every entry is usable. The
+    # vectors for each format live in the tests, with their fixture keys.
+    try:
+        fmts = formats_from_json(_BUILTIN_FORMATS_JSON, 'built-in formats')
+        print('  Formats data: OK  (%d formats: %s)' % (len(fmts), ', '.join(f.name for f in fmts)))
+    except FormatError as exc:
+        print('  Formats data: FAIL (%s)' % exc)
+        return 1
     # Report what's bundled for extension repair. CI greps for the
     # "Type detection: filetype " line to confirm the detector was
     # built into the binary. Without a license there is no way to
@@ -1976,70 +2573,70 @@ def print_damage_summary(damaged, report=None, limit=10):
 _KDF_CACHE = collections.OrderedDict()
 _V2_HEAD_CACHE = {}
 
-# What PBKDF2 is run over for one GCM file: hash name, round count and the
-# salt as PBKDF2 sees it (for MICRO_V2, already unmasked). gcm_header()
-# returns one of these where it used to return the bare salt; anything that
-# takes a "salt" also still takes bare bytes, meaning the first GCM format.
-GcmKdf = collections.namedtuple('GcmKdf', 'hash iters salt')
 
 def gcm_kdf_params(salt):
+    """A GcmKdf, given one or a bare stored salt (the untagged format)."""
     if isinstance(salt, GcmKdf):
         return salt
-    return GcmKdf(GCM_KDF_HASH, GCM_KDF_ITERS, bytes(salt))
+    return untagged_format().kdf(bytes(salt))
 
-def v2_kdf(stored_salt):
-    return GcmKdf(V2_KDF_HASH, V2_KDF_ITERS, bytes(a ^ V2_SALT_MASK[i % len(V2_SALT_MASK)] for i, a in enumerate(stored_salt)))
-
-def fldata_kdf(_stored_salt=b''):
-    return GcmKdf(FLDATA_KDF_HASH, FLDATA_KDF_ITERS, FLDATA_SALT)
 
 def set_fldata_salt(salt):
     """Use another build's FLDATAV1 salt (bytes)."""
-    global FLDATA_SALT
-    FLDATA_SALT = bytes(salt)
+    fmt = format_by_name('FLDATAV1')
+    if fmt is None:
+        raise FormatError('no FLDATAV1 format is loaded, so --fldata-salt has nothing to change')
+    _install_formats([f if f is not fmt else fmt.replace(salt_const=bytes(salt)) for f in _FORMATS])
 
-# A tagged GCM file: the tag it starts with, how many salt bytes follow
-# the tag in the file, the smallest whole file, and the GcmKdf for the
-# stored salt. Untagged GCM files are the first format (bare salt first).
-GcmLayout = collections.namedtuple('GcmLayout', 'name magic salt_len min_len kdf')
-GCM_LAYOUTS = (
-    GcmLayout('MICRO_V2', V2_MAGIC, GCM_SALT_LEN, GCM_V2_MIN_LEN, v2_kdf),
-    GcmLayout('FLDATAV1', FLDATA_MAGIC, 0, GCM_FLDATA_MIN_LEN, fldata_kdf),
-)
-GCM_TAG_READ = max(len(l.magic) for l in GCM_LAYOUTS)
-_PLAIN_LAYOUT = GcmLayout('', b'', GCM_SALT_LEN, GCM_MIN_LEN, gcm_kdf_params)
+
+def gcm_tag_read():
+    """How many leading bytes it takes to recognise any loaded tag."""
+    return max([len(f.magic) for f in _FORMATS] + [8])
+
 
 def gcm_layout(head):
-    """The GcmLayout a file starting with head is in, or None (untagged)."""
-    head = bytes(head[:GCM_TAG_READ])
-    for lay in GCM_LAYOUTS:
-        if head[:len(lay.magic)] == lay.magic:
-            return lay
+    """The tagged GcmFormat a file starting with head is in, or None
+    (untagged, or a tag no loaded format has)."""
+    head = bytes(head)
+    for fmt in tagged_formats():
+        if head[:len(fmt.magic)] == fmt.magic:
+            return fmt
     return None
 
+
 def tagged_layout(path):
-    """The tagged layout of the file at path, or None. A tagged file is
+    """The tagged format of the file at path, or None. A tagged file is
     always AES-GCM, whatever its length, and never the ECB format."""
     hit = _V2_HEAD_CACHE.get(path)
     if hit is None:
         try:
             with open(long_path(path), 'rb') as fh:
-                hit = gcm_layout(fh.read(GCM_TAG_READ)) or False
+                hit = gcm_layout(fh.read(gcm_tag_read())) or False
         except OSError:
             hit = False
         _V2_HEAD_CACHE[path] = hit
     return hit or None
 
+
 def is_tagged_gcm(path):
     return tagged_layout(path) is not None
 
+
 def is_micro_v2(path):
     lay = tagged_layout(path)
-    return lay is not None and lay.magic == V2_MAGIC
+    return lay is not None and lay.name == 'MICRO_V2'
+
 
 def is_fldata(path):
     lay = tagged_layout(path)
-    return lay is not None and lay.magic == FLDATA_MAGIC
+    return lay is not None and lay.name == 'FLDATAV1'
+
+
+def is_fast_format(fmt):
+    """True for a format whose key is a plain digest of the typed key (no
+    salt, no stretch): guesses there are cheap, so it gets the fast tier."""
+    return fmt is not None and fmt.fast
+
 
 def gcm_file(path, size):
     """True when the file at path, size bytes, could be a whole GCM file
@@ -2049,18 +2646,26 @@ def gcm_file(path, size):
     lay = tagged_layout(path)
     return size >= (lay.min_len if lay else GCM_MIN_LEN)
 
+
 def _gcm_password(key_string):
-    # Java's PBKDF2WithHmacSHA256/512 feeds the char[] in as UTF-8.
+    # Java's PBKDF2WithHmacSHA256/512 and MessageDigest over getBytes(UTF_8)
+    # both see the key string as UTF-8.
     return key_string.encode('utf-8', 'replace')
+
 
 def gcm_kdf(key_string, salt):
     kdf = gcm_kdf_params(salt)
-    return hashlib.pbkdf2_hmac(kdf.hash, _gcm_password(key_string), kdf.salt, kdf.iters, 32)
+    pw = _gcm_password(key_string)
+    if kdf.kind == 'digest':
+        return hashlib.new(kdf.hash, pw).digest()[:kdf.dklen]
+    return hashlib.pbkdf2_hmac(kdf.hash, pw, kdf.salt, kdf.iters, kdf.dklen)
+
 
 def _kdf_remember(key_string, salt, dk):
     _KDF_CACHE[(key_string, gcm_kdf_params(salt))] = dk
     if len(_KDF_CACHE) > GCM_KDF_CACHE_CAP:
         _KDF_CACHE.popitem(last=False)
+
 
 def gcm_derive_key(key_string, salt):
     """PBKDF2 is the expensive part of every GCM file, so a derived key is
@@ -2070,6 +2675,7 @@ def gcm_derive_key(key_string, salt):
         dk = gcm_kdf(key_string, salt)
         _kdf_remember(key_string, salt, dk)
     return dk
+
 
 def _read_exact(fh, n):
     buf = bytearray()
@@ -2086,38 +2692,42 @@ def gcm_prefix_len(head):
     lay = gcm_layout(head)
     return len(lay.magic) if lay else 0
 
-def _layout_of(head):
-    return gcm_layout(head) or _PLAIN_LAYOUT
 
-def gcm_split(data):
+def _layout_of(head):
+    return gcm_layout(head) or untagged_format()
+
+
+def gcm_split(data, fmt=None):
     """(kdf, iv, body, tag) of a whole GCM file held in memory."""
-    lay = _layout_of(data)
+    lay = fmt or _layout_of(data)
     pre = len(lay.magic)
     if len(data) < lay.min_len:
         raise ValueError('too short to be an AES-GCM file (%d bytes)' % len(data))
     salt = data[pre:pre + lay.salt_len]
     iv_at = pre + lay.salt_len
-    body = iv_at + GCM_IV_LEN
+    body = iv_at + lay.iv_len
     return (lay.kdf(salt), data[iv_at:body], data[body:-GCM_TAG_LEN], data[-GCM_TAG_LEN:])
 
-def gcm_header(path):
+
+def gcm_header(path, fmt=None):
     """(size, kdf, iv, tag) for a GCM-shaped file, kdf a GcmKdf for the
-    format the file is in. Raises OSError or ValueError."""
+    format the file is in (or fmt, when given). Raises OSError or ValueError."""
     with open(long_path(path), 'rb') as fh:
         fh.seek(0, 2)
         size = fh.tell()
         fh.seek(0)
-        lay = _layout_of(_read_exact(fh, GCM_TAG_READ))
+        lay = fmt or _layout_of(_read_exact(fh, gcm_tag_read()))
         if size < lay.min_len:
             raise ValueError('too short to be an AES-GCM file (%d bytes)' % size)
         fh.seek(len(lay.magic))
         salt = _read_exact(fh, lay.salt_len)
-        iv = _read_exact(fh, GCM_IV_LEN)
+        iv = _read_exact(fh, lay.iv_len)
         fh.seek(size - GCM_TAG_LEN)
         tag = _read_exact(fh, GCM_TAG_LEN)
     return (size, lay.kdf(salt), iv, tag)
 
-def gcm_stream(path, size, iv, tag, dk, keep=True, sink=None):
+
+def gcm_stream(path, size, iv, tag, dk, keep=True, sink=None, fmt=None):
     """Run GCM over the file body under derived key dk. Returns
     (plaintext or b'' when keep is False, None) once the tag verifies, or
     (None, reason). No plaintext is returned unless the tag matched. With
@@ -2129,8 +2739,8 @@ def gcm_stream(path, size, iv, tag, dk, keep=True, sink=None):
     out = [] if keep else None
     try:
         with open(long_path(path), 'rb') as fh:
-            lay = _layout_of(_read_exact(fh, GCM_TAG_READ))
-            body = len(lay.magic) + lay.salt_len + GCM_IV_LEN
+            lay = fmt or _layout_of(_read_exact(fh, gcm_tag_read()))
+            body = len(lay.magic) + lay.salt_len + lay.iv_len
             remaining = size - body - GCM_TAG_LEN
             fh.seek(body)
             while remaining > 0:
@@ -3458,16 +4068,15 @@ def _gcm_probe(path):
     return hit
 
 def _gcm_kdf_state():
-    """The key-stretch settings a worker process must match: round counts,
-    the MICRO_V2 salt mask and the FLDATAV1 salt (which --fldata-salt can
-    replace). On Windows a worker starts as a new process and imports the
-    module afresh, so without these it would use the built-in values."""
-    return (GCM_KDF_ITERS, V2_KDF_ITERS, V2_SALT_MASK, FLDATA_KDF_ITERS, FLDATA_SALT)
+    """The formats a worker process must match (round counts, salt rules,
+    any learned this run, --fldata-salt). On Windows a worker starts as a
+    new process and imports the module afresh, so without these it would
+    have only the shipped formats."""
+    return formats_state()
 
 def _apply_gcm_kdf_state(state):
-    global GCM_KDF_ITERS, V2_KDF_ITERS, V2_SALT_MASK, FLDATA_KDF_ITERS, FLDATA_SALT
     if state is not None:
-        GCM_KDF_ITERS, V2_KDF_ITERS, V2_SALT_MASK, FLDATA_KDF_ITERS, FLDATA_SALT = state
+        apply_formats_state(state)
 
 def _gcm_worker_init(state=None):
     _ignore_sigint()
@@ -3650,7 +4259,7 @@ def _gcm_ckpt_sig(order, tiers):
             kdf = gcm_header(path)[1]
         except (OSError, ValueError):
             continue
-        h.update(('%s:%d:' % (kdf.hash, kdf.iters)).encode('ascii') + kdf.salt)
+        h.update(('%s:%s:%d:%d:' % (kdf.kind, kdf.hash, kdf.iters, kdf.dklen)).encode('ascii') + kdf.salt)
     for name, factory in tiers:
         h.update(name.encode('utf-8') + b'\0')
         if isinstance(factory, GcmBruteTier):
@@ -4797,9 +5406,12 @@ class GpuPBKDF2(object):
         self._rounds = 256
         self._rounds_by_hash = {}
 
-    def derive(self, passwords, salts, iters=GCM_KDF_ITERS, hash=GCM_KDF_HASH):
+    def derive(self, passwords, salts, iters=None, hash='sha256'):
         """32-byte PBKDF2-HMAC-<hash> of each password (bytes) with the salt
-        at the same index; salts may also be a single salt for them all."""
+        at the same index; salts may also be a single salt for them all.
+        iters defaults to the untagged format's round count."""
+        if iters is None:
+            iters = GCM_KDF_ITERS
         if hash not in _GPU_KDF_KERNELS:
             raise ValueError('no GPU kernel for PBKDF2-%s' % hash)
         if isinstance(salts, (bytes, bytearray)):
@@ -4821,13 +5433,19 @@ class GpuPBKDF2(object):
             raise ValueError('one salt per key string')
         kdfs = [gcm_kdf_params(s) for s in salts]
         groups = collections.OrderedDict()
-        for i, kdf in enumerate(kdfs):
-            groups.setdefault((kdf.hash, kdf.iters), []).append(i)
         out = [None] * len(key_strings)
+        for i, kdf in enumerate(kdfs):
+            if kdf.kind != 'pbkdf2' or kdf.hash not in _GPU_KDF_KERNELS or kdf.dklen > 32:
+                # A plain digest costs one hash, and a hash with no kernel
+                # here is rare: both are done on the CPU, where they agree
+                # with the tag checks by construction.
+                out[i] = gcm_kdf(key_strings[i], kdf)
+                continue
+            groups.setdefault((kdf.hash, kdf.iters), []).append(i)
         for (hash, iters), idx in groups.items():
             got = self.derive([_gcm_password(key_strings[i]) for i in idx], [kdfs[i].salt for i in idx], iters, hash)
             for i, dk in zip(idx, got):
-                out[i] = dk
+                out[i] = dk[:kdfs[i].dklen]
         return out
 
     @staticmethod
@@ -4839,7 +5457,7 @@ class GpuPBKDF2(object):
             pos += len(b)
         return (b''.join((bytes(b) for b in items)), _u32(off), _u32(ln))
 
-    def _derive_batch(self, passwords, salts, iters, hash=GCM_KDF_HASH):
+    def _derive_batch(self, passwords, salts, iters, hash='sha256'):
         n = len(passwords)
         if n == 0:
             return []
@@ -5072,6 +5690,11 @@ def run_once(argv):
     g_key.add_argument('--dumb-brute', dest='dumb_brute', action='store_true', help='classic incremental brute force: every string from 1 character up to the longest recovered key, over the Turkish+English alphabet these operators type. Follows the structure of the known keys, not a dictionary. Exhaustive, so only the short lengths finish; it pauses and asks before a length that would take too long. Runs after --brute')
     g_key.add_argument('--charset', choices=('observed', 'turkish', 'full'), default='turkish', help="alphabet for --dumb-brute: 'observed' only the characters in the recovered keys, 'turkish' (default) adds Turkish and English lowercase and digits, 'full' adds uppercase too. Wider is more coverage but a much bigger search")
     g_key.add_argument('--fldata-salt', dest='fldata_salt', metavar='HEX', help='the fixed PBKDF2 salt of the build that wrote the .crpyted (FLDATAV1) files, as hex, when it is not the one built in (%s)' % FLDATA_SALT.hex())
+    g_fmt = ap.add_argument_group('formats (data, not code)')
+    g_fmt.add_argument('--formats', action='append', default=[], metavar='FILE', help='a formats.json describing AES-GCM formats (header tag, stored salt, key settings). Adds formats, or replaces a shipped one with the same tag. Repeatable. A formats.json next to the program is read too')
+    g_fmt.add_argument('--save-formats', dest='save_formats', metavar='FILE', help='write any format learned from the files in this run (a new header tag matched to known key settings) to FILE, merging with what is already there, so the next run, or the next victim, needs no matching')
+    g_fmt.add_argument('--list-formats', dest='list_formats', action='store_true', help='print the formats this run would use and exit. No license needed')
+    g_fmt.add_argument('--no-learn', dest='no_learn', action='store_true', help='only look for the extensions the formats name; do not learn a new extension from the files')
     g_key.add_argument('--gcm-brute', dest='gcm_brute', action='store_true', help='also brute force the AES-GCM files (the older GCM format, MICRO_V2 and FLDATAV1/.crpyted): every string from --min-len to --max-len characters over --charset, after the other methods. Every guess costs a full PBKDF2 key stretch (750,000 rounds of SHA-512 for MICRO_V2, 150,000 for FLDATAV1), so even with --gpu this is slow past 4 characters; the time each length will take is printed before it starts. Add --checkpoint FILE so a long run can resume')
     g_key.add_argument('--min-len', dest='min_len', type=int, default=1, metavar='N', help='shortest key length for --gcm-brute (default 1)')
     g_key.add_argument('--max-len', dest='max_len', type=int, default=GCM_BRUTE_MAX_LEN, metavar='N', help='longest key length for --gcm-brute (default %d)' % GCM_BRUTE_MAX_LEN)
@@ -5097,11 +5720,27 @@ def run_once(argv):
     g_out.add_argument('-y', '--yes', action='store_true', help='answer yes to prompts, such as continuing --dumb-brute into a long length. For unattended runs')
     ap.add_argument('--version', action='version', version='unmicro.py ' + VERSION)
     args = ap.parse_args(argv)
+    try:
+        formats_report = load_formats(args.formats, next_to_program=True)
+    except FormatError as exc:
+        print('Could not use the formats data: %s' % exc, file=sys.stderr)
+        print('Nothing was changed. Fix the file, or leave it out to use the shipped formats.', file=sys.stderr)
+        return 2
     if args.fldata_salt:
         try:
             set_fldata_salt(bytes.fromhex(args.fldata_salt.strip()))
         except ValueError:
             ap.error('--fldata-salt must be hex, e.g. %s' % FLDATA_SALT.hex())
+        except FormatError as exc:
+            ap.error(str(exc))
+    if args.list_formats:
+        for line in formats_report:
+            print(line)
+        for f in active_formats():
+            print('%-10s %s%s' % (f.name, f.describe(), ('  [%s]' % ', '.join(f.extensions)) if f.extensions else ''))
+            if f.bot:
+                print('%-10s bot: %s' % ('', f.bot))
+        return 0
     STATUS.configure(quiet=args.quiet, verbose=args.verbose, identify=args.identify)
     RESULT.clear()
 
