@@ -28,7 +28,7 @@ except Exception:
     _filetype = None
     HAVE_FILETYPE = False
     FILETYPE_VERSION = None
-VERSION = '5.2.1'
+VERSION = '5.3.0'
 EXT = '.cryptedmicro'
 # Every name this tool looks for, longest first. It is not a fixed list: it
 # is rebuilt from the formats data (each format names the extensions its bot

@@ -8,7 +8,10 @@ https://throne.com/rho-9-official
 # unmicro
 
 Free decryptor for files encrypted by the **Dev7 / Micro** ransomware family,
-the ones renamed to `.cryptedmicro`, and the newer builds' `.crpyted` (sic).
+the ones renamed to `.cryptedmicro`, the newer builds' `.crpyted` (sic) and
+`.dev7gang`, and the LarpStealer spinoff's `.yuli`. Since 5.3 a new extension
+or header tag is read from the files themselves, and key settings are data
+(`formats.json`), so a new build of the bot needs a data update, not a release.
 
 > **Warning: 5.0 is experimental and may contain bugs.** It is the first
 > release as one program (the window with the engine built in).
@@ -694,6 +697,83 @@ keys a second. The GPU stretches the next part of each batch while the CPU
 checks the tags of the last, so the tag checks cost almost nothing. The time for each length is printed
 as the search reaches it, from the speed measured on this machine.
 
+### Formats as data (5.3)
+
+Every Dev7 encryptor so far renames `<name>.<ext>` to `<name>.<ext>.<appended>`
+and writes AES-GCM output, but the appended extension, the header tag and the
+key settings change between builds and bots. 5.3 stops treating any of them
+as constants.
+
+**The extension is learned from the files.** A trailing suffix that sits on
+top of many different inner extensions (`a.txt.X`, `b.jpg.X`, `c.docx.X` ...),
+on files whose bytes look random and carry no file signature, and whose
+originals are gone, is the attack's extension. The run says so (`Learned the
+attack's extension from the files: .X`). Compressed copies (`.gz`, `.xz`,
+`.zst` ...) carry their own signature, backups (`.bak`) look like their inner
+type, and precompressed web files (`.br`) sit next to their originals, so none
+of those are taken. The extensions in `formats.json` are only a fast path.
+`--no-learn` turns learning off.
+
+**The header tag and layout are read from the files.** Within one group of
+encrypted files, the longest prefix that is byte-identical in all of them is
+the tag (8 bytes for the Dev7 builds, 4 for LarpStealer); the salts and IVs
+after it are random. What follows the tag comes from the fixed overhead, tag +
+stored salt + IV(12) + GCM tag(16), taken from an original left beside its
+encrypted copy, or from the smallest file. ECB files of one type share their
+first block (every PNG starts with the same 16 bytes), so block-aligned groups
+are left to the ECB search rather than read as a tag.
+
+**Key settings are data.** They cannot be read from ciphertext, so they live
+in `formats.json`, which ships with the release and is built into the program.
+Each entry is:
+
+```json
+{
+  "name": "MCRV3XK9",
+  "tag": "MCRV3XK9",
+  "salt_len": 16,
+  "iv_len": 12,
+  "key_len": 32,
+  "kdf": {"type": "pbkdf2", "hash": "sha512", "rounds": 1000000, "salt": "append:8f3a...b0"},
+  "extensions": [".dev7gang"],
+  "bot": "Dev7 (newest build)"
+}
+```
+
+`kdf` is either PBKDF2 (`hash`, `rounds`, and `salt`: `stored`, `xor:HEX`,
+`fixed:HEX`, `append:HEX` or `prepend:HEX`) or `{"type": "digest", "hash":
+"sha256"}`, a plain hash of the typed key. `tag_hex` takes the place of `tag`
+for a tag that is not printable. Put an edited copy next to the program, or
+pass it with `--formats FILE`; an entry with the same tag replaces the shipped
+one. A file that cannot be used is refused with the entry and the field named,
+and nothing changes. `--list-formats` shows what a run would use.
+
+Shipped formats:
+
+| name | tag | stored salt | key | extension |
+|---|---|---|---|---|
+| untagged | none | 16 | PBKDF2-SHA256, 600,000 rounds | `.cryptedmicro` |
+| MICRO_V2 | `MICRO_V2` | 16 | PBKDF2-SHA512, 750,000 rounds, salt masked | `.cryptedmicro` |
+| FLDATAV1 | `FLDATAV1` | 0 | PBKDF2-SHA512, 150,000 rounds, fixed salt | `.crpyted` |
+| MCRV3XK9 | `MCRV3XK9` | 16 | PBKDF2-SHA512, 1,000,000 rounds, salt + build constant | `.dev7gang` |
+| YULI | `YULI` | 0 | SHA-256 of the typed key (LarpStealer, `!larp` / `!unlarp`) | `.yuli` |
+
+**A tag with no entry.** Its files are tried under every entry's settings, with
+your keys and the recovered keys, on the group's smallest file; the GCM tag
+proves a hit. A match is learned for the run and `--save-formats FILE` writes
+it out (merged with what is in the file already) for the next run or the next
+victim. If nothing fits, the files are set aside, never sent to the ECB
+search, listed in `unknown-format-files.txt`, and the run asks for one of them
+and the name of the bot.
+
+**The fast tier.** A plain-digest format (no salt, no stretch, like YULI) makes
+a guess cost one hash and one tag check, so those files get the quick methods
+and then every key from `--min-len` to `--max-len` over `--charset`, checked
+on the smallest file, on every core, or with `--gpu` on the graphics card
+(SHA-256 and the GCM tag computed on the device, every hit checked again on
+the CPU). It runs with `--gcm-brute`, `--brute` or `--dumb-brute`, and asks
+before a length that would take more than an hour.
+
 ---
 
 ## How well it works
@@ -727,6 +807,12 @@ These are real and are not regressions:
 ---
 
 ## What's new
+
+- **Formats as data (5.3).** New extensions are learned from the files, header
+  tags and layouts are read from them, and key settings come from
+  `formats.json`. Adds the newest Dev7 build (`MCRV3XK9`, `.dev7gang`) and
+  LarpStealer (`YULI`, `.yuli`), and a fast tier for plain-digest formats.
+  See "Formats as data" above.
 
 - **The GPU from the downloads (5.1.1).** `--gpu` and the window's "Use the
   graphics card" now work in the downloads, using the OpenCL that comes with
@@ -906,7 +992,11 @@ The engine's options, after `--cli` (or after `python3 unmicro.py`):
 | (no options) | open the interactive menu on a terminal. With `--no-ui`: search every drive, try every route, write to `./unmicro-recovered` |
 | `--no-ui` | skip the menu. Also set by `UNMICRO_NO_UI=1` |
 | `--license KEY` | this build's license key. Also read from `UNMICRO_LICENSE`, else prompted |
-| `--self-test` | sealed-blob integrity + AES back end check. Does not need a license |
+| `--self-test` | sealed-blob integrity, AES back end and formats data check. Does not need a license |
+| `--formats FILE` | read AES-GCM formats from FILE (tag, stored salt, key settings); repeatable. A `formats.json` next to the program is read too |
+| `--save-formats FILE` | write formats learned from the files in this run to FILE |
+| `--list-formats` | print the formats a run would use, and exit. Does not need a license |
+| `--no-learn` | only look for the extensions the formats name |
 | `--list-keys` | print the recovered operator keys this build knows about. Needs a license |
 | `--auto` | search every drive and user location for encrypted files |
 | `--brute` | sweep generated candidates when the recovered keys do not fit |

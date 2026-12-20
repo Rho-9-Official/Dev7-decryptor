@@ -2,6 +2,65 @@
 
 All notable changes to unmicro, the Dev7 / Micro (`.cryptedmicro`) decryptor.
 
+## 5.3.0
+
+### Added
+- **Formats as data.** Every AES-GCM format is an entry in `formats.json`:
+  header tag (or none), stored salt length, and key derivation, either
+  PBKDF2 (hash, rounds, salt rule `stored`, `xor:HEX`, `fixed:HEX`,
+  `append:HEX` or `prepend:HEX`) or a plain digest of the typed key. The
+  shipped file is built in; a `formats.json` next to the program and
+  `--formats FILE` add formats or replace one with the same tag, so a new
+  build of the bot needs a data update rather than a release. The untagged
+  format, MICRO_V2 and FLDATAV1 moved into it, and every format goes through
+  one code path. A bad file is refused with the entry and field named.
+  `--list-formats` prints what a run would use; `--self-test` checks the
+  built-in data.
+- **The newest Dev7 build**: `.dev7gang`, tag `MCRV3XK9`, 16-byte stored salt,
+  PBKDF2-HMAC-SHA512 over the salt followed by a build constant, 1,000,000
+  rounds.
+- **LarpStealer** (Dev7 spinoff, `!larp` / `!unlarp`): `.yuli`, tag `YULI`, no
+  stored salt, key = SHA-256 of the whole typed key, 32 bytes of overhead.
+- **The attack's extension is learned from the files**: a suffix on top of
+  many different inner extensions, on files with random-looking bytes, no
+  file signature and no original beside them. The formats' extensions are a
+  fast path. `--no-learn` turns it off. The window's scan learns the same way.
+- **Header tags and layouts are read from the files.** The tag is the longest
+  prefix every file in a group shares (its length from the data); what
+  follows it comes from the overhead, taken from an original left beside an
+  encrypted copy or from the smallest file. Ambiguous or impossible data gives
+  a plain error rather than a guess.
+- **A tag with no entry** is tried under every entry's key settings with the
+  supplied and recovered keys on its smallest file (the GCM tag proves a
+  hit). A match is learned for the run; `--save-formats FILE` writes it out.
+  A group nothing fits is set aside, listed in `unknown-format-files.txt` and
+  counted as "Format not known yet", with a request for one file and the bot.
+  It is never sent to the ECB search.
+- **Fast tier for plain-digest formats**: every key over `--charset` from
+  `--min-len` to `--max-len`, one hash and one tag check per guess on the
+  smallest file, across every core, or with `--gpu` in an OpenCL kernel
+  (SHA-256, AES-256 and the GCM tag on the device, each hit checked again on
+  the CPU). Its self-test checks every candidate digest against hashlib and
+  NIST AES-256-GCM cases 13 to 16.
+- `formats.json` is published with each release.
+
+### Changed
+- Worker processes receive the active formats instead of round-count
+  constants. Derived keys for digest formats, and for hashes with no GPU
+  kernel, are worked out on the CPU even with `--gpu`.
+- The tests that patched round-count constants now patch the format.
+
+### Tested
+- New `tests/test_formats_durability.py`, written first and run against
+  5.2.1, where all 28 of its tests that run without a license failed: a
+  made-up extension and 8- and 4-byte tags with known settings found,
+  grouped and decrypted with no code change; the same tag with changed rounds
+  opened through a formats file; the YULI shape inferred; a short key found by
+  the fast tier (CPU, and OpenCL on pocl); an unknown tag set aside; ordinary
+  files (the Python standard library, system folders, `.tar.gz`, `.min.js`,
+  backups, compressed and precompressed files) never taken for an attack; the
+  four lab-capture test vectors for MCRV3XK9 and YULI.
+
 ## 5.2.1
 
 ### Changed
