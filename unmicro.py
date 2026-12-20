@@ -3123,6 +3123,341 @@ def collect(root, recursive, learn=None):
         out = _take_learned(learner, out, lambda: collect(root, recursive, learn=False))
     return sorted(out)
 
+# Header tags and layouts, read from the files. Within one group of files
+# from one attack, the longest prefix that is byte-identical in all of them
+# is the header tag (the salts and IVs after it are random), so its length
+# comes from the data. What follows the tag is worked out from the fixed
+# overhead, tag + stored salt + IV(12) + GCM tag(16): GCM adds no padding,
+# so a file's size minus its original's is exactly that. Key settings
+# cannot be read from ciphertext at all; they come from the formats data,
+# and a group whose tag has no entry is tried under every entry's settings
+# on its smallest file, where the GCM tag proves a hit.
+class LayoutError(ValueError):
+    """The files do not pin down a layout; the message says why."""
+
+
+LayoutGuess = collections.namedtuple('LayoutGuess', 'tag salt_lens overhead exact smallest how')
+TAG_CLUSTER_PREFIX = 4
+# A run of k files that share their first L bytes by chance is expected
+# C(n, k) * 256^-(L(k-1)) times among n random-looking files. A shared
+# prefix is taken as a tag only when that is below TAG_CHANCE.
+TAG_CHANCE = 1e-6
+_GCM_FIXED = GCM_IV_LEN + GCM_TAG_LEN
+
+
+def _common_prefix(heads):
+    if not heads:
+        return b''
+    first = heads[0]
+    n = min(len(h) for h in heads)
+    i = 0
+    while i < n and all(h[i] == first[i] for h in heads):
+        i += 1
+    return first[:i]
+
+
+def _chance_cluster(n, k, prefix_len):
+    if k < 2 or n < k:
+        return 1.0
+    log = math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1) - 8 * prefix_len * (k - 1) * math.log(2)
+    return math.exp(min(log, 0.0))
+
+
+def _original_of(path):
+    """The file this one was encrypted from, if it is still next to it
+    (a.txt beside a.txt.X)."""
+    base = os.path.splitext(path)[0]
+    if base != path and os.path.isfile(long_path(base)):
+        return base
+    return None
+
+
+def infer_layout(paths, sizes=None, tag=None):
+    """LayoutGuess for one group of encrypted files: the header tag (their
+    common prefix, or tag when the caller already knows it), the stored
+    salt lengths that fit, most likely first, and the overhead when it is
+    pinned down. The overhead is exact when an original is still next to
+    an encrypted copy (size minus original), or when the smallest file
+    solves to exactly one layout (an empty file encrypts to the overhead
+    alone). Otherwise every stored salt length the smallest file leaves
+    room for is a candidate. Raises LayoutError when nothing fits."""
+    files = [p for p in paths]
+    if sizes is None:
+        sizes = {}
+    size = dict((p, sizes.get(p) if sizes.get(p) is not None else file_size(p)) for p in files)
+    files = [p for p in files if size[p] is not None]
+    if not files:
+        raise LayoutError('none of the files could be read')
+    if tag is None:
+        if len(files) < 2:
+            raise LayoutError('one file is not enough to read a header tag from (the tag is what several files share)')
+        heads = [_read_head(p, FORMAT_TAG_MAX + 1) or b'' for p in files]
+        tag = _common_prefix(heads)[:FORMAT_TAG_MAX]
+        # Two files can share one byte past the tag by chance (1 in 256),
+        # three or more almost never; allow for it with two.
+        slack = 1 if len(files) == 2 else 0
+    else:
+        tag = bytes(tag)
+        slack = 0
+    smallest = min(size[p] for p in files)
+    tag_lens = [t for t in range(len(tag), max(len(tag) - slack, 0) - 1, -1)]
+    if smallest < tag_lens[-1] + _GCM_FIXED:
+        raise LayoutError('the smallest file is %d bytes, less than a %d-byte tag plus a 12-byte IV and a 16-byte GCM tag; '
+                          'these are not whole AES-GCM files in this layout' % (smallest, tag_lens[-1]))
+    # Originals left beside their encrypted copies pin the overhead, if they
+    # all agree on it.
+    over = set()
+    for p in files:
+        orig = _original_of(p)
+        if orig is not None:
+            o = file_size(orig)
+            if o is not None and size[p] - o >= _GCM_FIXED:
+                over.add(size[p] - o)
+
+    def solve(overhead):
+        return [(t, overhead - t - _GCM_FIXED) for t in tag_lens if overhead - t - _GCM_FIXED in STORED_SALT_LENS]
+    how = []
+    if len(over) == 1:
+        o = over.pop()
+        sol = solve(o)
+        if len(sol) == 1:
+            t, s = sol[0]
+            return LayoutGuess(tag[:t], (s,), o, True, smallest, 'overhead %d from an original left beside its encrypted copy' % o)
+        how.append('the original beside an encrypted copy gives an overhead of %d bytes, which %s' % (
+            o, 'fits more than one layout' if sol else 'no stored salt length fits'))
+    elif len(over) > 1:
+        how.append('originals beside encrypted copies disagree on the overhead (%s), so they were not used' % ', '.join(str(x) for x in sorted(over)))
+    sol = solve(smallest)
+    if len(sol) == 1:
+        t, s = sol[0]
+        return LayoutGuess(tag[:t], (s,), smallest, True, smallest, '; '.join(how + ['overhead %d from the smallest file' % smallest]))
+    if len(sol) > 1:
+        how.append('the smallest file (%d bytes) fits more than one layout' % smallest)
+    t = tag_lens[0]
+    salts = tuple(s for s in STORED_SALT_LENS if t + s + _GCM_FIXED <= smallest)
+    how.append('overhead not pinned down; stored salt lengths that fit: %s' % ', '.join(str(s) for s in salts))
+    return LayoutGuess(tag[:t], salts, None, False, smallest, '; '.join(how))
+
+
+class FileGroup(object):
+    """Encrypted files that belong together. kind is 'known' (a loaded
+    format's tag), 'untagged' (no shared header: the untagged GCM format or
+    the original ECB one) or 'new-tag' (a shared header no format has)."""
+
+    def __init__(self, kind, files, fmt=None, tag=b'', ext=''):
+        self.kind, self.files, self.fmt, self.tag, self.ext = kind, list(files), fmt, tag, ext
+        self.layout = None
+        self.message = ''
+
+    def __repr__(self):
+        return 'FileGroup(%s, %s, %d files)' % (self.kind, self.fmt.name if self.fmt else tag_text(self.tag), len(self.files))
+
+
+def _ext_of(path):
+    low = os.path.basename(path).lower()
+    for e in EXTS:
+        if low.endswith(e):
+            return e
+    return os.path.splitext(low)[1]
+
+
+def group_files(files):
+    """FileGroups for files: known tags first, then, per extension, any
+    header shared by more files than chance allows, then the rest."""
+    known = collections.OrderedDict()
+    rest = collections.OrderedDict()
+    for f in files:
+        fmt = tagged_layout(f)
+        if fmt is not None:
+            known.setdefault(fmt.name, (fmt, []))[1].append(f)
+        else:
+            rest.setdefault(_ext_of(f), []).append(f)
+    groups = [FileGroup('known', fs, fmt=fmt, tag=fmt.magic) for fmt, fs in known.values()]
+    untagged = []
+    for ext, fs in rest.items():
+        heads = dict((f, _read_head(f, FORMAT_TAG_MAX + 1) or b'') for f in fs)
+        clusters = collections.OrderedDict()
+        for f in fs:
+            clusters.setdefault(heads[f][:TAG_CLUSTER_PREFIX], []).append(f)
+        for key, members in clusters.items():
+            # The original ECB format encrypts equal first blocks to equal
+            # ciphertext, so files of one type under one key share their
+            # first 16 bytes (every PNG starts with the same 16). Those are
+            # block-aligned, which GCM output almost never is in every file
+            # of a group, so they stay with the untagged files.
+            if all(ecb_shaped(file_size(m)) for m in members):
+                untagged.extend(members)
+                continue
+            if len(members) >= 2 and len(key) == TAG_CLUSTER_PREFIX:
+                prefix = _common_prefix([heads[m] for m in members])
+                if len(prefix) >= TAG_CLUSTER_PREFIX and _chance_cluster(len(fs), len(members), len(prefix)) < TAG_CHANCE:
+                    groups.append(FileGroup('new-tag', members, tag=prefix[:FORMAT_TAG_MAX], ext=ext))
+                    continue
+            untagged.extend(members)
+    if untagged:
+        groups.append(FileGroup('untagged', untagged))
+    return groups
+
+
+SetAside = collections.namedtuple('SetAside', 'files tag ext message')
+
+
+class FormatResolution(object):
+    def __init__(self):
+        self.usable = []
+        self.set_aside = []
+        self.learned = []
+        self.found_keys = []
+        self.groups = []
+        self.notes = []
+
+    def set_aside_files(self):
+        return [p for s in self.set_aside for p in s.files]
+
+
+def _learned_name(tag):
+    if tag and all(0x20 <= b < 0x7f for b in tag):
+        return tag.decode('ascii')
+    return 'TAG_' + tag.hex()
+
+
+def _match_candidates(tag, ext, salt_lens, skip=()):
+    """Every active format's key settings applied to this tag and each
+    stored salt length that suits them, cheapest first."""
+    out, seen = [], set(skip)
+    for f in sorted(_FORMATS, key=lambda f: (not f.fast, f.rounds)):
+        for s in salt_lens:
+            if f.fast or f.salt_rule == 'fixed':
+                if s:
+                    continue
+            elif not s:
+                continue
+            sig = (f.kdf_type, f.hash, f.rounds, f.salt_rule, f.salt_const, s)
+            if sig in seen:
+                continue
+            seen.add(sig)
+            out.append(f.replace(name=_learned_name(tag), magic=tag, salt_len=s, extensions=(ext,) if ext else (),
+                                 source='learned', matched_from=f.name, bot='',
+                                 notes='Learned from the files by unmicro %s: a new header tag, matched to the key settings of %s.' % (VERSION, f.name)))
+    return out, seen
+
+
+def _opens_with(path, fmt, key):
+    try:
+        size, kdf, iv, tag = gcm_header(path, fmt)
+    except (OSError, ValueError):
+        return False
+    return gcm_stream(path, size, iv, tag, gcm_kdf(key, kdf), keep=False, fmt=fmt)[1] is None
+
+
+def _match_worker(job):
+    entry, source, path, keys = job
+    fmt = _parse_format(entry, source, 0)
+    for k in keys:
+        if _opens_with(path, fmt, k):
+            return k
+    return None
+
+
+def _try_candidates(cands, probe, keys, workers, quiet, label):
+    pool = None
+    try:
+        for i, cand in enumerate(cands):
+            if not quiet:
+                STATUS.live('Trying known key settings on %s: %d of %d' % (label, i + 1, len(cands)))
+            if cand.fast or len(keys) < 2 or workers <= 1:
+                for k in keys:
+                    if _opens_with(probe, cand, k):
+                        return (cand, k)
+                continue
+            if pool is None:
+                pool = _make_pool(workers, _gcm_map_init, ())
+            if pool is None:
+                hit = _match_worker((cand.to_json(), 'learned', probe, keys))
+            else:
+                jobs = [(cand.to_json(), 'learned', probe, keys[j::workers]) for j in range(workers)]
+                hit = next((h for h in pool.imap_unordered(_match_worker, jobs) if h is not None), None)
+            if hit is not None:
+                return (cand, hit)
+    finally:
+        if pool is not None:
+            pool.terminate()
+            pool.join()
+        if not quiet:
+            STATUS.live_done()
+    return None
+
+
+def match_settings(files, layout, keys, ext='', workers=1, quiet=True):
+    """(GcmFormat, key) when one of the active formats' key settings, with
+    one of keys, opens the smallest file of a group whose tag no format
+    has; else None. The match is proved by the GCM tag."""
+    probe = min(files, key=lambda p: file_size(p) or 0)
+    keys = [k for k in collections.OrderedDict.fromkeys(keys) if k]
+    if not keys:
+        return None
+    label = 'the %s files' % tag_text(layout.tag)
+    cands, seen = _match_candidates(layout.tag, ext, layout.salt_lens)
+    hit = _try_candidates(cands, probe, keys, workers, quiet, label)
+    if hit is None and layout.exact:
+        # The smallest file can fit a layout by accident (a short file, not
+        # an empty one), so widen to every stored salt length that fits.
+        wide = tuple(s for s in STORED_SALT_LENS if len(layout.tag) + s + _GCM_FIXED <= layout.smallest)
+        cands, _ = _match_candidates(layout.tag, ext, wide, skip=seen)
+        hit = _try_candidates(cands, probe, keys, workers, quiet, label)
+    return hit
+
+
+def _set_aside_message(files, tag, ext, why):
+    smallest = min(files, key=lambda p: file_size(p) or 0)
+    where = (' ending in %s' % ext) if ext else ''
+    return ('%s file(s)%s start with the header tag %s, which no format describes. %s They have been set aside and '
+            'not changed. Please send one of these files (the smallest, %s, is best) and the name of the bot or command '
+            'that encrypted it to %s, so its settings can be added to the formats data. Mention "Chattering Magpies".'
+            % (fmt_count(len(files)), where, tag_text(tag), why, smallest, LICENSE_CONTACT))
+
+
+def resolve_formats(files, keys=(), sizes=None, workers=1, quiet=True):
+    """Sort encrypted files into groups and settle the format of each:
+    known tags pass straight through, untagged files go on to the untagged
+    GCM and ECB checks as before, and a header tag no format has is read
+    from the files (infer_layout) and tried under every format's key
+    settings with keys plus the recovered keys (match_settings). A match is
+    learned for this run (see --save-formats); a group nothing fits is set
+    aside with a message, never sent to the ECB path."""
+    res = FormatResolution()
+    all_keys = list(keys) + list(KNOWN_KEYS or ())
+    for g in group_files(files):
+        res.groups.append(g)
+        if g.kind != 'new-tag':
+            res.usable.extend(g.files)
+            continue
+        try:
+            g.layout = infer_layout(g.files, sizes)
+        except LayoutError as e:
+            g.message = _set_aside_message(g.files, g.tag, g.ext, 'Their layout could not be worked out: %s.' % e)
+            res.set_aside.append(SetAside(g.files, g.tag, g.ext, g.message))
+            continue
+        hit = match_settings(g.files, g.layout, all_keys, ext=g.ext, workers=workers, quiet=quiet)
+        if hit is None:
+            why = ('None of the known key settings opened them with %s.' % ('the %s key(s) available' % fmt_count(len(set(all_keys))) if all_keys else 'no key to try (give one with --key)'))
+            g.message = _set_aside_message(g.files, g.layout.tag, g.ext, why)
+            res.set_aside.append(SetAside(g.files, g.layout.tag, g.ext, g.message))
+            continue
+        fmt, key = hit
+        register_format(fmt)
+        g.fmt = fmt
+        res.learned.append(fmt)
+        if key not in res.found_keys:
+            res.found_keys.append(key)
+        res.usable.extend(g.files)
+        res.notes.append('New format learned from %s file(s)%s: %s, using the key settings of %s.' % (
+            fmt_count(len(g.files)), (' ending in %s' % g.ext) if g.ext else '', fmt.describe(), fmt.matched_from))
+    order = dict((p, i) for i, p in enumerate(files))
+    res.usable.sort(key=lambda p: order.get(p, 0))
+    return res
+
+
 class BoundedSeen(object):
     __slots__ = ('_s', '_cap', 'clears')
 
