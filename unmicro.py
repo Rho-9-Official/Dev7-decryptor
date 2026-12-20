@@ -3476,7 +3476,14 @@ def resolve_formats(files, keys=(), sizes=None, workers=1, quiet=True):
             g.message = _set_aside_message(g.files, g.tag, g.ext, 'Their layout could not be worked out: %s.' % e)
             res.set_aside.append(SetAside(g.files, g.tag, g.ext, g.message))
             continue
-        hit = match_settings(g.files, g.layout, all_keys, ext=g.ext, workers=workers, quiet=quiet)
+        try:
+            hit = match_settings(g.files, g.layout, all_keys, ext=g.ext, workers=workers, quiet=quiet)
+        except (OSError, ValueError, RuntimeError) as e:
+            # A file that vanished or could not be read part way: these files
+            # are set aside like any other unknown format, not guessed at.
+            g.message = _set_aside_message(g.files, g.layout.tag, g.ext, 'Checking them failed (%s).' % e)
+            res.set_aside.append(SetAside(g.files, g.layout.tag, g.ext, g.message))
+            continue
         if hit is None:
             why = ('None of the known key settings opened them with %s.' % ('the %s key(s) available' % fmt_count(len(set(all_keys))) if all_keys else 'no key to try (give one with --key)'))
             g.message = _set_aside_message(g.files, g.layout.tag, g.ext, why)
@@ -6904,6 +6911,14 @@ def run_once(argv):
         except OSError as e:
             print('Could not read the file list: %s' % e)
             return 1
+        if LEARN_EXTENSIONS:
+            # A list from an earlier run can hold files under an extension
+            # that run learned; learn it again so their names come out right.
+            learner = ExtensionLearner()
+            for f in files:
+                learner.observe(f, os.path.basename(f))
+            for l in learner.learned():
+                register_extension(l.suffix)
     elif args.auto:
         roots = args.scan_root or candidate_roots()
         STATUS.say('Looking through %s. This can take a few minutes.' % ('the whole machine' if not args.scan_root else 'the folders you chose'))
@@ -7132,8 +7147,6 @@ def run_once(argv):
         # A MICRO_V2 file says what it is, so it is GCM at any length.
         gcm_only = [f for f in files if gcm_file(f, sizes[f]) and (not ecb_shaped(sizes[f]) or is_tagged_gcm(f))]
         ecb_cand = [f for f in files if ecb_shaped(sizes[f]) and not is_tagged_gcm(f)]
-        n_v2 = sum(1 for f in gcm_only if is_micro_v2(f))
-        n_fl = sum(1 for f in gcm_only if is_fldata(f))
         # Plain-digest formats (no salt, no stretch) get the quick methods
         # and then the fast tier, not the slow GCM brute.
         fast_only = [f for f in gcm_only if is_fast_format(tagged_layout(f))]
@@ -7192,12 +7205,12 @@ def run_once(argv):
                     else:
                         STATUS.say('test takes about a second on these, so only the quick methods are used on them.')
                     STATUS.tech('%d file(s) are in the newer AES-256-GCM format (per-file salt and IV),' % len(gcm_only))
-                    if len(gcm_only) - n_v2 - n_fl:
-                        STATUS.tech('  %d with PBKDF2-SHA256 at 600,000 rounds' % (len(gcm_only) - n_v2 - n_fl))
-                    if n_v2:
-                        STATUS.tech('  %d tagged MICRO_V2: PBKDF2-SHA512 at 750,000 rounds over a masked salt' % n_v2)
-                    if n_fl:
-                        STATUS.tech('  %d tagged FLDATAV1 (.crpyted): PBKDF2-SHA512 at 150,000 rounds over the build\'s fixed salt' % n_fl)
+                    by_fmt = collections.OrderedDict()
+                    for f in gcm_only:
+                        fmt = tagged_layout(f) or untagged_format()
+                        by_fmt.setdefault(fmt.name, [fmt, 0])[1] += 1
+                    for name, (fmt, n) in by_fmt.items():
+                        STATUS.tech('  %d in %s: %s' % (n, name, fmt.describe()))
                     STATUS.tech('Every guess costs a full key stretch on these, so they get the supplied,')
                     if gcm_brute:
                         STATUS.tech('recovered and variant keys, then the --gcm-brute lengths; the fitted')
