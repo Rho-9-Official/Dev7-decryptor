@@ -1046,6 +1046,7 @@ def build_result_report(res):
     keys = res.get('keys', [])
     stopped = res.get('stopped_early')
     out = res.get('out')
+    set_aside = res.get('set_aside', [])
     lines = []
     if res.get('identify'):
         covered = res.get('covered', 0)
@@ -1067,6 +1068,8 @@ def build_result_report(res):
         if damaged:
             lines.append('')
             lines.append('DAMAGED FILES: %s (not a key problem, they cannot be unlocked)' % fmt_count(len(damaged)))
+    elif recovered == 0 and not locked and not failed and set_aside:
+        verdict = 'NOTHING RECOVERED: FILES IN A FORMAT NOT KNOWN YET'
     elif recovered == 0 and not locked and not failed and damaged:
         verdict = 'NOTHING TO RECOVER: EVERY FILE IS DAMAGED'
     elif recovered == 0:
@@ -1081,6 +1084,8 @@ def build_result_report(res):
         lines.append('  Damaged (not a key issue) %8s%s' % (fmt_count(len(damaged)), '   list in %s' % os.path.join(out, DAMAGE_REPORT) if out and damaged else ''))
         lines.append('  Still locked (need a key) %8s' % fmt_count(len(locked)))
         lines.append('  Had a problem ........... %8s' % fmt_count(len(failed)))
+        if set_aside:
+            lines.append('  Format not known yet .... %8s%s' % (fmt_count(len(set_aside)), '   list in %s' % os.path.join(out, SET_ASIDE_REPORT) if out else ''))
         if len(keys) > 1:
             lines.append('')
             lines.append('%d different keys were needed. That is normal: when an attack is' % len(keys))
@@ -1106,6 +1111,13 @@ def build_result_report(res):
             hint = res.get('next_step')
             if hint:
                 lines.append('  Next: %s' % hint)
+        if set_aside:
+            lines.append('')
+            lines.append('FORMAT NOT KNOWN YET: %s' % fmt_count(len(set_aside)))
+            lines.append('  These come from a build of the attack whose settings this tool does')
+            lines.append('  not have yet. They are intact and were not changed. Send ONE of them,')
+            lines.append('  and the name of the bot that encrypted it, to %s so the' % LICENSE_CONTACT)
+            lines.append('  settings can be added; then run this again.')
         if failed:
             lines.append('')
             lines.append('FILES THAT HAD A PROBLEM: %s' % fmt_count(len(failed)))
@@ -2550,6 +2562,32 @@ def write_damage_report(dst, damaged, quiet=False):
     except OSError as e:
         if not quiet:
             print('Could not write %s: %s' % (DAMAGE_REPORT, e))
+        return None
+    return path
+
+SET_ASIDE_REPORT = 'unknown-format-files.txt'
+
+
+def write_set_aside_report(dst, set_aside, quiet=False):
+    """List the files in a format not known yet next to the output, with
+    what to send. Only ever creates the report."""
+    if not set_aside or not dst:
+        return None
+    path = os.path.join(dst, SET_ASIDE_REPORT)
+    lines = ['Files in an encrypted format this build has no settings for yet.',
+             'They were set aside, not changed. Send ONE of them and the name of the bot',
+             'that encrypted it to %s, so the settings can be added.' % LICENSE_CONTACT, '']
+    for s in set_aside:
+        lines.append(s.message)
+        lines.extend('    %s' % p for p in s.files)
+        lines.append('')
+    try:
+        os.makedirs(long_path(dst), exist_ok=True)
+        with open(long_path(path), 'w', encoding='utf-8', errors='replace') as fh:
+            fh.write('\n'.join(lines) + '\n')
+    except OSError as e:
+        if not quiet:
+            print('Could not write %s: %s' % (SET_ASIDE_REPORT, e))
         return None
     return path
 
@@ -6762,6 +6800,7 @@ def run_once(argv):
         return 0
     STATUS.configure(quiet=args.quiet, verbose=args.verbose, identify=args.identify)
     RESULT.clear()
+    globals()['LEARN_EXTENSIONS'] = not args.no_learn
 
     # Routes that do not need a license, in order.
     if args.self_test:
@@ -6842,6 +6881,8 @@ def run_once(argv):
                 STATUS.tech('so detection falls back to the smaller built in table. For full')
                 STATUS.tech('coverage: pip install filetype')
         print('Your encrypted files will not be modified, renamed or deleted.')
+        for line in formats_report:
+            print('Formats:     %s' % line)
         print()
         print('Mode:        %s' % describe_mode(args, full_auto))
         if args.file_list:
@@ -6878,7 +6919,13 @@ def run_once(argv):
             print('Check that the location is right, or run the whole-machine search.')
         return 1
     n_found = len(files)
+    learned_exts = [] if args.file_list else list(LAST_SCAN.get('learned', []))
     if not args.quiet:
+        for l in learned_exts:
+            kinds = ', '.join(l.inner[:8]) + (', ...' if len(l.inner) > 8 else '')
+            print("Learned the attack's extension from the files: %s" % l.suffix)
+            print('    %s file(s) end in it, over %d different inner extensions (%s);' % (fmt_count(l.files), len(l.inner), kinds))
+            print('    their bytes look random and carry no file signature.')
         dirs = sorted(set((os.path.dirname(f) for f in files)))
         STATUS.live_done()
         print('Found %s encrypted file(s) in %s folder(s).' % (fmt_count(len(files)), fmt_count(len(dirs))))
@@ -6902,11 +6949,51 @@ def run_once(argv):
             print_damage_summary(damaged, damage_report)
     else:
         STATUS.say('No damaged files found.')
+    workers_n = args.workers if args.workers and args.workers > 0 else os.cpu_count() or 1
+    set_aside = []
+    learned_formats = []
+    if files:
+        # Which format each file is in: known tags, untagged files, and any
+        # header tag no format has, which is read from the files and matched
+        # to the known key settings, or set aside.
+        res_fmt = resolve_formats(files, keys=list(args.key), sizes=sizes, workers=workers_n, quiet=args.quiet)
+        files = res_fmt.usable
+        set_aside = res_fmt.set_aside
+        learned_formats = res_fmt.learned
+        for k in res_fmt.found_keys:
+            if k not in args.key:
+                args.key.append(k)
+        for g in res_fmt.groups:
+            if g.kind == 'known' and not args.quiet:
+                STATUS.tech('%s file(s) in format %s (%s).' % (fmt_count(len(g.files)), g.fmt.name, g.fmt.describe()))
+            elif g.kind == 'new-tag' and g.layout is not None:
+                STATUS.tech('Header tag %s read from %s file(s): %s.' % (tag_text(g.layout.tag), fmt_count(len(g.files)), g.layout.how))
+        for note in res_fmt.notes:
+            STATUS.say(note)
+        if learned_formats:
+            if args.save_formats:
+                try:
+                    save_formats(args.save_formats, learned_formats)
+                    STATUS.say('Saved the learned format(s) to %s; give it with --formats next time,' % args.save_formats)
+                    STATUS.say('or put it next to the program as %s.' % FORMATS_FILE)
+                except (OSError, FormatError) as e:
+                    print('Could not save the learned format(s) to %s: %s' % (args.save_formats, e))
+            else:
+                STATUS.say('Run with --save-formats FILE to keep the learned format(s) for next time.')
+        elif args.save_formats and not args.quiet:
+            STATUS.say('No new format was learned, so %s was not written.' % args.save_formats)
+        if set_aside:
+            write_set_aside_report(None if args.identify else args.dst, set_aside, quiet=args.quiet)
+            import textwrap
+            for sa in set_aside:
+                print()
+                print(textwrap.fill(sa.message, 79))
+            print()
     if files:
         STATUS.say('%s file(s) look intact and will be tried.' % fmt_count(len(files)))
 
     def report(code, **kw):
-        res = dict(total=n_found, damaged=damaged, usable=len(files), out=args.dst, identify=args.identify,
+        res = dict(total=n_found, damaged=damaged, usable=len(files), out=args.dst, identify=args.identify, set_aside=[p for sa in set_aside for p in sa.files],
                    recovered=0, unverified=0, locked=[], failed=[], keys=[], stopped_early=False, covered=0, next_step=None,
                    level='dumb' if args.dumb_brute else 'brute' if args.brute else 'quick')
         res.update(kw)
@@ -6942,7 +7029,7 @@ def run_once(argv):
         gcm_brute = gcm_brute_tiers(dumb_alpha, args.min_len, args.max_len) if args.gcm_brute else []
         gcm_plan = plan + gcm_brute
         gcm_ckpt = args.checkpoint + '.gcm' if args.checkpoint else None
-        workers = args.workers if args.workers and args.workers > 0 else os.cpu_count() or 1
+        workers = workers_n
         gpu = init_gpu(quiet=args.quiet) if args.gpu else None
         if gpu is not None and args.dumb_brute:
             gpu.set_alphabet(dumb_alpha)
@@ -7047,9 +7134,56 @@ def run_once(argv):
         ecb_cand = [f for f in files if ecb_shaped(sizes[f]) and not is_tagged_gcm(f)]
         n_v2 = sum(1 for f in gcm_only if is_micro_v2(f))
         n_fl = sum(1 for f in gcm_only if is_fldata(f))
+        # Plain-digest formats (no salt, no stretch) get the quick methods
+        # and then the fast tier, not the slow GCM brute.
+        fast_only = [f for f in gcm_only if is_fast_format(tagged_layout(f))]
+        if fast_only:
+            gcm_only = [f for f in gcm_only if f not in set(fast_only)]
+        fast_wanted = args.gcm_brute or args.dumb_brute or args.brute
+
+        def fast_gate(length, size):
+            rate = 2.0e7 if fast_gpu is not None else 2.0e5 * workers
+            secs = size / rate
+            if secs <= 3600 or args.yes:
+                return True
+            print()
+            print('Fast tier: keys of %d characters are %s possibilities, roughly %s here.' % (length, '{:,}'.format(size), _fmt_duration(secs)))
+            if not interactive:
+                print('This is not a terminal, so the fast tier stops here. Run again with --yes, or a lower --max-len.')
+                return False
+            try:
+                return input('Keep going into %d-character keys? [y/N] ' % length).strip().lower() in ('y', 'yes')
+            except EOFError:
+                return False
+        fast_gpu = init_gpu_digest(quiet=args.quiet) if (args.gpu and fast_only and fast_wanted) else None
+
+        def run_fast_tier():
+            n = 0
+            if not args.quiet:
+                fmts = sorted(set(tagged_layout(f).name for f in fast_only))
+                STATUS.say('%s file(s) are in a format whose key is a plain hash of the typed key (%s),' % (fmt_count(len(fast_only)), ', '.join(fmts)))
+                STATUS.say('so guesses are cheap there: the quick methods first, then every short key.')
+            fmap, ftried, rest = find_all_gcm_keys(fast_only, plan, workers=workers, limit=args.max_candidates, quiet=args.quiet, max_passes=passes, on_part=lambda part: merge(part, 'gcm'), probed=probed)
+            n += ftried
+            merge(fmap, 'gcm')
+            while rest and fast_wanted:
+                key = fast_digest_search(rest, dumb_alpha, args.min_len, args.max_len, workers=workers, gpu=fast_gpu, quiet=args.quiet, gate=fast_gate)
+                if key is None:
+                    break
+                print('FOUND A KEY with the fast tier: %r' % key)
+                part = map_gcm_keys_to_files(rest, [key], workers=workers, quiet=args.quiet)
+                merge(part, 'gcm')
+                opened = set(p for hits in part.values() for p in hits)
+                if not opened:
+                    break
+                rest = [f for f in rest if f not in opened]
+            return n
+
         STATUS.start_search()
         STATUS.arm_pause(interactive)
         try:
+            if fast_only:
+                tried += run_fast_tier()
             if gcm_only:
                 if not args.quiet:
                     STATUS.say('%s file(s) come from a newer, slower version of the attack. Each key' % fmt_count(len(gcm_only)))

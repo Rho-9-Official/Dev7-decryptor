@@ -143,6 +143,8 @@ jobs:
           # pure-python here would mean --brute ships unusably slow
           grep -Eq "AES back end: (pycryptodome|cryptography)" selftest.txt
           grep -q "PBKDF2-SHA256 vector: OK" selftest.txt
+          # the formats data is built in and parses
+          grep -q "Formats data: OK" selftest.txt
           grep -q "AES-GCM vector: OK" selftest.txt
           grep -Eq "Type detection: filetype " selftest.txt
           echo "engine smoke test passed"
@@ -263,6 +265,9 @@ jobs:
           gh run download "${{ github.run_id }}" --dir staging
           mkdir -p dist
           find staging -type f -exec cp {} dist/ \;
+          # The formats data the binaries carry, as its own file, so it can be
+          # updated next to the program without a new release.
+          cp formats.json dist/formats.json
           ls -l dist
 
       - name: Checksums
@@ -321,6 +326,12 @@ jobs:
           on the command line). If you do not have one, or yours is not
           accepted, email **recon@rho-9.com** and mention "Chattering Magpies".
           Rho-9 sends one back once your case is confirmed.
+
+          `formats.json` is the formats data built into this release (header
+          tags and key settings of each Dev7 build and spinoff). When Rho-9
+          publishes an updated one, put it next to the program, or pass it with
+          `--formats`, and the program reads the new build without a new
+          release.
 
           Your encrypted files are never modified, renamed or deleted.
           Keep them until you have opened the recovered copies and are
