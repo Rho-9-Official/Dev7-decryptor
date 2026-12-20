@@ -6103,6 +6103,483 @@ def init_gpu_gcm(quiet=False):
         print('GPU ready for the GCM files: %s (PBKDF2 self-test passed against hashlib).' % gpu.name)
     return gpu
 
+# ----------------------------------------------------------------------
+# The fast tier: formats whose key is a plain digest of the typed key
+# ----------------------------------------------------------------------
+#
+# With no salt and no key stretch (LarpStealer's YULI: key = SHA-256 of the
+# typed key), a guess costs one hash and one GCM tag check on the smallest
+# file, so short keys can be tried exhaustively over the operators'
+# alphabets, on every core or on a GPU. The GPU kernel builds each
+# candidate from its index, hashes it, expands the AES key and checks the
+# GCM tag of the probe's ciphertext, writing out only the indices that pass;
+# every hit is checked again on the CPU before it is believed.
+FAST_CHUNK = 20000
+FAST_GPU_MAX_BODY = 4096
+FAST_GPU_LAUNCH = 1 << 20
+_FAST_STATE = None
+
+
+def _fast_probe(files):
+    """(format, path, iv, body, tag) of the smallest file in a plain-digest
+    format, or None."""
+    best = None
+    for p in files:
+        fmt = tagged_layout(p) or untagged_format()
+        size = file_size(p)
+        if fmt is None or not fmt.fast or size is None or size < fmt.min_len:
+            continue
+        if best is None or size < best[1]:
+            best = (fmt, size, p)
+    if best is None:
+        return None
+    fmt, _, path = best
+    with open(long_path(path), 'rb') as fh:
+        data = fh.read()
+    _kdf, iv, body, tag = gcm_split(data, fmt)
+    return (fmt, path, iv, body, tag)
+
+
+def _fast_opener(iv, body, tag):
+    """A function key -> True when the probe's GCM tag verifies under key,
+    on the fastest AES-GCM available."""
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from cryptography.exceptions import InvalidTag
+        sealed = bytes(body) + bytes(tag)
+
+        def opens(key, _a=AESGCM, _bad=InvalidTag):
+            try:
+                _a(key).decrypt(iv, sealed, None)
+                return True
+            except _bad:
+                return False
+        return opens
+    except Exception:
+        pass
+    if _gcm_new is None:
+        _init_backend()
+
+    def opens(key):
+        ctx = _gcm_new(key, iv, tag)
+        ctx.update(body)
+        return ctx.verify()
+    return opens
+
+
+def _fast_init(state):
+    global _FAST_STATE
+    _ignore_sigint()
+    _FAST_STATE = state
+
+
+def _fast_range(job):
+    """The first string in one slice of a length that opens the probe."""
+    alpha, length, start, count = job
+    hash_name, dklen, iv, body, tag = _FAST_STATE
+    opens = _fast_opener(iv, body, tag)
+    if hash_name == 'sha256':
+        h = hashlib.sha256
+    else:
+        h = lambda b, _n=hash_name: hashlib.new(_n, b)
+    for cand in itertools.islice(gen_strings_from(alpha, length, start), count):
+        if opens(h(cand.encode('utf-8')).digest()[:dklen]):
+            return cand
+    return None
+
+
+_GPU_DIGEST_KERNEL = r'''
+__constant uchar SBOX[256] = {KERNEL_SBOX_DATA};
+__constant uint K256[64] = {
+ 0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+ 0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+ 0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+ 0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+ 0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+ 0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+ 0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+ 0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
+
+inline uint rotr32(uint x, uint n){ return (x >> n) | (x << (32u - n)); }
+
+/* SHA-256 of len bytes (len <= 55, one block). */
+void sha256_short(const uchar* msg, uint len, uchar* out){
+    uint w[64];
+    uchar blk[64];
+    for(int i=0;i<64;i++) blk[i] = 0;
+    for(uint i=0;i<len;i++) blk[i] = msg[i];
+    blk[len] = 0x80;
+    ulong bits = (ulong)len * 8;
+    for(int i=0;i<8;i++) blk[63-i] = (uchar)(bits >> (8*i));
+    for(int i=0;i<16;i++) w[i] = ((uint)blk[4*i]<<24)|((uint)blk[4*i+1]<<16)|((uint)blk[4*i+2]<<8)|(uint)blk[4*i+3];
+    for(int i=16;i<64;i++){
+        uint s0 = rotr32(w[i-15],7) ^ rotr32(w[i-15],18) ^ (w[i-15]>>3);
+        uint s1 = rotr32(w[i-2],17) ^ rotr32(w[i-2],19) ^ (w[i-2]>>10);
+        w[i] = w[i-16] + s0 + w[i-7] + s1;
+    }
+    uint a=0x6a09e667,b=0xbb67ae85,c=0x3c6ef372,d=0xa54ff53a,e=0x510e527f,f=0x9b05688c,g=0x1f83d9ab,h=0x5be0cd19;
+    for(int i=0;i<64;i++){
+        uint S1 = rotr32(e,6) ^ rotr32(e,11) ^ rotr32(e,25);
+        uint ch = (e & f) ^ ((~e) & g);
+        uint t1 = h + S1 + ch + K256[i] + w[i];
+        uint S0 = rotr32(a,2) ^ rotr32(a,13) ^ rotr32(a,22);
+        uint mj = (a & b) ^ (a & c) ^ (b & c);
+        uint t2 = S0 + mj;
+        h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
+    }
+    uint hv[8] = {a+0x6a09e667,b+0xbb67ae85,c+0x3c6ef372,d+0xa54ff53a,e+0x510e527f,f+0x9b05688c,g+0x1f83d9ab,h+0x5be0cd19};
+    for(int i=0;i<8;i++){ out[4*i]=(uchar)(hv[i]>>24); out[4*i+1]=(uchar)(hv[i]>>16); out[4*i+2]=(uchar)(hv[i]>>8); out[4*i+3]=(uchar)hv[i]; }
+}
+
+inline uchar xt(uchar a){ return (uchar)((a<<1) ^ ((a & 0x80) ? 0x1b : 0)); }
+
+void aes256_expand_enc(const uchar* key, uchar* rk){
+    uchar rcon = 1;
+    for(int i=0;i<32;i++) rk[i] = key[i];
+    for(int i=8;i<60;i++){
+        uchar t0=rk[(i-1)*4], t1=rk[(i-1)*4+1], t2=rk[(i-1)*4+2], t3=rk[(i-1)*4+3];
+        if(i%8==0){
+            uchar tmp=t0;
+            t0 = SBOX[t1] ^ rcon; t1 = SBOX[t2]; t2 = SBOX[t3]; t3 = SBOX[tmp];
+            rcon = xt(rcon);
+        } else if(i%8==4){
+            t0=SBOX[t0]; t1=SBOX[t1]; t2=SBOX[t2]; t3=SBOX[t3];
+        }
+        rk[i*4]=rk[(i-8)*4]^t0; rk[i*4+1]=rk[(i-8)*4+1]^t1; rk[i*4+2]=rk[(i-8)*4+2]^t2; rk[i*4+3]=rk[(i-8)*4+3]^t3;
+    }
+}
+
+/* AES-256 forward block: GCM uses it for H, the counter blocks and E(J0). */
+void aes256_enc_block(const uchar* rk, const uchar* in, uchar* out){
+    uchar s[16], t[16];
+    for(int i=0;i<16;i++) s[i] = in[i] ^ rk[i];
+    for(int round=1; round<=14; round++){
+        for(int i=0;i<16;i++) s[i] = SBOX[s[i]];
+        for(int r=0;r<4;r++) for(int c=0;c<4;c++) t[r+4*c] = s[r+4*((c+r)&3)];
+        if(round < 14){
+            for(int c=0;c<4;c++){
+                uchar a0=t[4*c],a1=t[4*c+1],a2=t[4*c+2],a3=t[4*c+3];
+                uchar all = a0^a1^a2^a3;
+                s[4*c]   = a0 ^ all ^ xt((uchar)(a0^a1));
+                s[4*c+1] = a1 ^ all ^ xt((uchar)(a1^a2));
+                s[4*c+2] = a2 ^ all ^ xt((uchar)(a2^a3));
+                s[4*c+3] = a3 ^ all ^ xt((uchar)(a3^a0));
+            }
+        } else {
+            for(int i=0;i<16;i++) s[i] = t[i];
+        }
+        for(int i=0;i<16;i++) s[i] ^= rk[round*16+i];
+    }
+    for(int i=0;i<16;i++) out[i] = s[i];
+}
+
+/* X = X * H in GF(2^128), GCM bit order (bit 0 is the top bit of hi). */
+void gf_mul(ulong* xh, ulong* xl, ulong hh, ulong hl){
+    ulong zh=0, zl=0, vh=hh, vl=hl;
+    ulong ah=*xh, al=*xl;
+    for(int i=0;i<128;i++){
+        ulong bit = (i < 64) ? ((ah >> (63-i)) & 1UL) : ((al >> (127-i)) & 1UL);
+        if(bit){ zh ^= vh; zl ^= vl; }
+        ulong lsb = vl & 1UL;
+        vl = (vl >> 1) | (vh << 63);
+        vh >>= 1;
+        if(lsb) vh ^= 0xE100000000000000UL;
+    }
+    *xh = zh; *xl = zl;
+}
+
+inline ulong be64(const uchar* p){
+    ulong v=0; for(int i=0;i<8;i++) v = (v<<8) | (ulong)p[i]; return v;
+}
+
+/* GHASH over n bytes of global data, the last block zero padded. */
+void ghash_global(__global const uchar* d, uint n, ulong* xh, ulong* xl, ulong hh, ulong hl){
+    for(uint off=0; off<n; off+=16){
+        uchar b[16];
+        for(int i=0;i<16;i++) b[i] = (off+i < n) ? d[off+i] : 0;
+        *xh ^= be64(b); *xl ^= be64(b+8);
+        gf_mul(xh, xl, hh, hl);
+    }
+}
+
+/* 1 when key's GCM tag over (aad, body) with iv equals tag. */
+int gcm_tag_ok(const uchar* key, __global const uchar* iv, __global const uchar* aad, uint aad_len,
+               __global const uchar* body, uint body_len, __global const uchar* tag){
+    uchar rk[240];
+    aes256_expand_enc(key, rk);
+    uchar zero[16], hb[16], j0[16], ej[16];
+    for(int i=0;i<16;i++) zero[i]=0;
+    aes256_enc_block(rk, zero, hb);
+    ulong hh = be64(hb), hl = be64(hb+8);
+    ulong xh=0, xl=0;
+    ghash_global(aad, aad_len, &xh, &xl, hh, hl);
+    ghash_global(body, body_len, &xh, &xl, hh, hl);
+    xh ^= (ulong)aad_len * 8; xl ^= (ulong)body_len * 8;
+    gf_mul(&xh, &xl, hh, hl);
+    for(int i=0;i<12;i++) j0[i] = iv[i];
+    j0[12]=0; j0[13]=0; j0[14]=0; j0[15]=1;
+    aes256_enc_block(rk, j0, ej);
+    uchar diff = 0;
+    for(int i=0;i<8;i++){
+        diff |= (uchar)(ej[i] ^ (uchar)(xh >> (56-8*i)) ^ tag[i]);
+        diff |= (uchar)(ej[8+i] ^ (uchar)(xl >> (56-8*i)) ^ tag[8+i]);
+    }
+    return diff == 0;
+}
+
+/* Candidate idx over the alphabet, as UTF-8 bytes, in itertools.product
+   order (position 0 most significant), the way the CPU tiers build it. */
+uint build_candidate(__global const uchar* alpha, __global const uint* aoff, __global const uchar* alen,
+                     uint N, uint L, ulong idx, uchar* msg){
+    uchar d[64];
+    ulong rem = idx;
+    for(uint p=0;p<L;p++){ d[p] = (uchar)(rem % (ulong)N); rem /= (ulong)N; }
+    uint len = 0;
+    for(uint s=0;s<L;s++){
+        uint ci = d[L-1-s];
+        for(uint b=0;b<alen[ci];b++){ if(len < 55){ msg[len] = alpha[aoff[ci]+b]; len++; } }
+    }
+    return len;
+}
+
+__kernel void digest_gcm_search(__global const uchar* alpha, __global const uint* aoff, __global const uchar* alen,
+                                const uint N, const uint L, const ulong start, const uint count,
+                                __global const uchar* iv, __global const uchar* body, const uint body_len,
+                                __global const uchar* tag, __global const uchar* aad,
+                                __global uint* out_idx, volatile __global uint* out_cnt, const uint out_cap){
+    uint gid = get_global_id(0);
+    if(gid >= count) return;
+    uchar msg[56], key[32];
+    uint len = build_candidate(alpha, aoff, alen, N, L, start + (ulong)gid, msg);
+    sha256_short(msg, len, key);
+    if(gcm_tag_ok(key, iv, aad, 0, body, body_len, tag)){
+        uint slot = atomic_inc(out_cnt);
+        if(slot < out_cap) out_idx[slot] = gid;
+    }
+}
+
+/* Self-test halves: the candidate digests, and the tag check on raw keys. */
+__kernel void digest_candidates_test(__global const uchar* alpha, __global const uint* aoff, __global const uchar* alen,
+                                     const uint N, const uint L, const ulong start, const uint count, __global uchar* out){
+    uint gid = get_global_id(0);
+    if(gid >= count) return;
+    uchar msg[56], key[32];
+    uint len = build_candidate(alpha, aoff, alen, N, L, start + (ulong)gid, msg);
+    sha256_short(msg, len, key);
+    for(int i=0;i<32;i++) out[gid*32+i] = key[i];
+}
+
+__kernel void gcm_tag_raw_test(__global const uchar* keys, const uint n, __global const uchar* iv,
+                               __global const uchar* aad, const uint aad_len, __global const uchar* body,
+                               const uint body_len, __global const uchar* tag, __global uchar* flags){
+    uint gid = get_global_id(0);
+    if(gid >= n) return;
+    uchar key[32];
+    for(int i=0;i<32;i++) key[i] = keys[gid*32+i];
+    flags[gid] = (uchar)gcm_tag_ok(key, iv, aad, aad_len, body, body_len, tag);
+}
+'''
+
+# NIST GCM test cases 13, 14, 15 and 16 (AES-256), for the GPU self-test:
+# empty, one block, four blocks, and a partial last block with AAD.
+_GCM_KAT = (
+    ('00' * 32, '00' * 12, '', '', '530f8afbc74536b9a963b4f1c4cb738b'),
+    ('00' * 32, '00' * 12, '', 'cea7403d4d606b6e074ec5d3baf39d18', 'd0d1c8a799996bf0265b98b5d48ab919'),
+    ('feffe9928665731c6d6a8f9467308308' * 2, 'cafebabefacedbaddecaf888', '',
+     '522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662898015ad',
+     'b094dac5d93471bdec1a502270e3cc6c'),
+    ('feffe9928665731c6d6a8f9467308308' * 2, 'cafebabefacedbaddecaf888', 'feedfacedeadbeeffeedfacedeadbeefabaddad2',
+     '522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662',
+     '76fc6ece0f4e1768cddf8853bb2d551b'),
+)
+
+
+class GpuDigestGCM(object):
+    """The fast tier on an OpenCL device: SHA-256 of each candidate as the
+    AES-256 key, checked against the probe's GCM tag on the device."""
+
+    def __init__(self):
+        self.cl = OpenCL()
+        devices = _opencl_devices(self.cl)
+        if not devices:
+            raise RuntimeError('no OpenCL GPU device found (NVIDIA or AMD drivers and an ICD must be installed)')
+        self.device = devices[0]
+        self.name = self.device.name
+        sbox = ','.join(str(b) for b in _SBOX)
+        self.s = CLSession(self.cl, self.device, _GPU_DIGEST_KERNEL.replace('KERNEL_SBOX_DATA', sbox))
+        units = max(1, int(self.device.compute_units))
+        self.batch = units * 4096 if self.device.type & _CL_DEVICE_TYPE_GPU else units * 256
+
+    @staticmethod
+    def _pack(alphabet):
+        ab, ao, al = bytearray(), [], []
+        for ch in alphabet:
+            b = ch.encode('utf-8')
+            ao.append(len(ab))
+            al.append(len(b))
+            ab.extend(b)
+        return bytes(ab), _u32(ao), _u8(al)
+
+    @staticmethod
+    def fits(alphabet, length, body):
+        widest = max(len(c.encode('utf-8')) for c in alphabet)
+        return widest * length <= 55 and len(body) <= FAST_GPU_MAX_BODY and length <= 64
+
+    def search(self, alphabet, length, iv, body, tag, start, count, out_cap=1024):
+        s = self.s
+        ab, ao, al = self._pack(alphabet)
+        fixed = [s.buffer(ab), s.buffer(ao), s.buffer(al)]
+        data = [s.buffer(iv), s.buffer(body), s.buffer(tag), s.buffer(b'\0')]
+        oi = s.buffer(size=out_cap * 4)
+        oc = s.buffer_rw(_u32([0]))
+        try:
+            s.run('digest_gcm_search', int(count), *fixed + [_cl_u32(len(alphabet)), _cl_u32(length), _cl_u64(start), _cl_u32(count),
+                                                         data[0], data[1], _cl_u32(len(body)), data[2], data[3], oi, oc, _cl_u32(out_cap)], round_to=256)
+            n = struct.unpack('<I', s.read(oc, 4))[0]
+            hits = []
+            if n:
+                k = min(n, out_cap)
+                hits = sorted(set(struct.unpack('<%dI' % k, s.read(oi, k * 4))))
+        finally:
+            s.release(oi, oc, *fixed + data)
+        return [_decode_index(start + g, alphabet, length) for g in hits]
+
+    def selftest(self):
+        """The two halves of the kernel against the CPU: every candidate's
+        SHA-256 (ASCII and multi-byte alphabets, lengths 1 to 4) equals
+        hashlib, and the tag check passes the NIST AES-256-GCM vectors and
+        fails each of them with one key bit flipped."""
+        s = self.s
+        for alpha in (list('ab3Z-'), list('çğıöşüa') + ['дев', '€']):
+            ab, ao, al = self._pack(alpha)
+            for length in (1, 2, 4):
+                count = min(len(alpha) ** length, 400)
+                start = (len(alpha) ** length - count) // 2
+                fixed = [s.buffer(ab), s.buffer(ao), s.buffer(al)]
+                out = s.buffer(size=count * 32)
+                try:
+                    s.run('digest_candidates_test', count, *fixed + [_cl_u32(len(alpha)), _cl_u32(length), _cl_u64(start), _cl_u32(count), out])
+                    raw = s.read(out, count * 32)
+                finally:
+                    s.release(out, *fixed)
+                for i, cand in enumerate(itertools.islice(gen_strings_from(alpha, length, start), count)):
+                    if raw[i * 32:(i + 1) * 32] != hashlib.sha256(cand.encode('utf-8')).digest():
+                        return False
+        for key_hex, iv_hex, aad_hex, ct_hex, tag_hex in _GCM_KAT:
+            key = bytes.fromhex(key_hex)
+            bad = bytes([key[0] ^ 1]) + key[1:]
+            keys = key + bad
+            bufs = [s.buffer(keys), s.buffer(bytes.fromhex(iv_hex)), s.buffer(bytes.fromhex(aad_hex)), s.buffer(bytes.fromhex(ct_hex)), s.buffer(bytes.fromhex(tag_hex))]
+            flags = s.buffer(size=2)
+            try:
+                s.run('gcm_tag_raw_test', 2, bufs[0], _cl_u32(2), bufs[1], bufs[2], _cl_u32(len(aad_hex) // 2), bufs[3], _cl_u32(len(ct_hex) // 2), bufs[4], flags)
+                got = s.read(flags, 2)
+            finally:
+                s.release(flags, *bufs)
+            if got != b'\x01\x00':
+                return False
+        return True
+
+
+def init_gpu_digest(quiet=False):
+    """The GPU for the fast tier, or None. Nothing is used until its
+    self-test has matched the CPU."""
+    try:
+        gpu = GpuDigestGCM()
+    except Exception as e:
+        if not quiet:
+            print('GPU unavailable for the fast tier (%s). Using the CPU for it.' % e)
+        return None
+    try:
+        ok = gpu.selftest()
+    except Exception as e:
+        if not quiet:
+            print('GPU fast-tier self-test could not run on %s (%s). Using the CPU.' % (gpu.name, e))
+        return None
+    if not ok:
+        if not quiet:
+            print('GPU fast-tier self-test FAILED on %s; using the CPU for it. Please report this device.' % gpu.name)
+        return None
+    if not quiet:
+        print('GPU ready for the fast tier: %s (SHA-256 and GCM tag self-test passed against the CPU).' % gpu.name)
+    return gpu
+
+
+def fast_digest_search(files, alphabet, min_len=1, max_len=GCM_BRUTE_MAX_LEN, workers=1, gpu=None, quiet=True, gate=None, limit=None):
+    """Every key of min_len to max_len characters over alphabet, against
+    the smallest file in a plain-digest format among files. Returns the key
+    that opens it, or None. gate(length, size), when given, is asked before
+    each length and stops the search by returning False. limit caps the
+    number of guesses."""
+    probe = _fast_probe(files)
+    if probe is None:
+        return None
+    fmt, path, iv, body, tag = probe
+    alphabet = list(alphabet)
+    n = len(alphabet)
+    if gpu is not None and fmt.hash != 'sha256':
+        gpu = None
+    tried = 0
+    t0 = time.time()
+    pool = None
+    try:
+        for length in range(max(1, min_len), max_len + 1):
+            size = n ** length
+            if gate is not None and not gate(length, size):
+                return None
+            if not quiet:
+                STATUS.say('  Fast tier: every %d-character key (%s keys), checked on %s.' % (length, fmt_count(size), os.path.basename(path)))
+            use_gpu = gpu is not None and GpuDigestGCM.fits(alphabet, length, body)
+            start = 0
+            while start < size:
+                if limit is not None and tried >= limit:
+                    return None
+                if use_gpu:
+                    count = int(min(size - start, FAST_GPU_LAUNCH, gpu.batch * 64))
+                    try:
+                        hits = gpu.search(alphabet, length, iv, body, tag, start, count)
+                    except Exception as e:
+                        if not quiet:
+                            STATUS.live_done()
+                            print('The GPU stopped working on the fast tier (%s). Using the CPU.' % e)
+                        gpu = None
+                        use_gpu = False
+                        continue
+                    for cand in hits:
+                        if _opens_with(path, fmt, cand):
+                            return cand
+                else:
+                    span = int(min(size - start, FAST_CHUNK * max(1, workers) * 4))
+                    per = max(1, (span + max(1, workers) - 1) // max(1, workers))
+                    jobs = [(alphabet, length, start + i, min(per, span - i)) for i in range(0, span, per)]
+                    if workers > 1 and len(jobs) > 1 and pool is None:
+                        pool = _make_pool(workers, _fast_init, ((fmt.hash, fmt.key_len, iv, body, tag),))
+                    if pool is not None:
+                        found = [c for c in pool.map(_fast_range, jobs) if c]
+                    else:
+                        _fast_init((fmt.hash, fmt.key_len, iv, body, tag))
+                        found = [c for c in map(_fast_range, jobs) if c]
+                    for cand in found:
+                        if _opens_with(path, fmt, cand):
+                            return cand
+                    count = span
+                start += count
+                tried += count
+                if not quiet:
+                    STATUS.live('Fast tier: %s of %s %d-character keys tried, %s a second' % (
+                        fmt_count(start), fmt_count(size), length, fmt_count(tried / max(time.time() - t0, 0.001))))
+                STATUS.check_pause()
+            if not quiet:
+                STATUS.live_done()
+    finally:
+        if pool is not None:
+            pool.terminate()
+            pool.join()
+        if not quiet:
+            STATUS.live_done()
+    return None
+
+
 def mirrored_path(out_root, src_path, flat=False):
     base = strip_ext(os.path.basename(src_path))
     if flat:
