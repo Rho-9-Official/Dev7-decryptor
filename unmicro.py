@@ -6,6 +6,7 @@ import getpass
 import hashlib
 import hmac as _hmac
 import itertools
+import math
 import json
 import os
 import re
@@ -2875,7 +2876,196 @@ def candidate_roots():
             out.append(r)
     return out
 
-def walk_for_encrypted(roots, prune=True, progress=True, limit=None):
+# Learning the attack's extension. Every Dev7 encryptor so far renames
+# <name>.<ext> to <name>.<ext>.<appended>, but the appended part changes
+# between builds and bots. So it is read from the files rather than from a
+# list: a trailing suffix that sits on top of many different inner
+# extensions (a.txt.X, b.jpg.X, c.docx.X ...), on files whose bytes look
+# random and carry no file signature, and whose originals are gone (the
+# malware writes the encrypted copy and deletes the original). The
+# extensions the formats name are a fast path on top of this, not the
+# definition. Compressed copies (.gz, .xz, .zst ...) carry their own
+# signature, backups (.bak) look like their inner type, and precompressed
+# web assets (.br) sit next to their originals, so none of those qualify.
+EXT_LEARN_MIN_INNER = 3
+EXT_LEARN_SAMPLE = 24
+EXT_LEARN_MIN_DECIDED = 3
+EXT_LEARN_PASS = 0.9
+EXT_LEARN_ORIGINALS = 0.5
+EXT_LEARN_PATH_CAP = 1000000
+EXT_LEARN_HEAD = 4096
+LEARN_EXTENSIONS = True
+_SUFFIX_SHAPE = re.compile(r'^\.[A-Za-z0-9_-]{1,24}$')
+_INNER_SHAPE = re.compile(r'^[A-Za-z0-9]{1,10}$')
+# Compressed, encrypted-by-the-user and container formats that this tool has
+# no reason to open, so they are not in SIGNATURES, but whose bytes look
+# random. A file that starts with one of these is not an attack's output.
+_NOT_ATTACK_MAGIC = (b'\xfd7zXZ\x00', b'\x28\xb5\x2f\xfd', b'BZh', b'\x04\x22\x4d\x18', b'\x1f\x9d', b'\x1f\xa0',
+                     b'\x1f\x8b', b'\x5d\x00\x00', b'age-encryption.org/', b'-----BEGIN', b'MSCF', b'ITSF', b'wOFF',
+                     b'wOF2', b'OTTO', b'\x00\x01\x00\x00', b'\xca\xfe\xba\xbe', b'dex\n', b'PAR1', b'ARROW1',
+                     b'Obj\x01', b'\x89HDF', b'LZIP', b'\x89LZO', b'xar!', b'!<arch>', b'JM\x01\x00')
+LearnedExtension = collections.namedtuple('LearnedExtension', 'suffix files inner sampled passed')
+LAST_SCAN = {'learned': []}
+
+
+def byte_entropy(data):
+    """Shannon entropy in bits per byte."""
+    n = len(data)
+    if not n:
+        return 0.0
+    counts = collections.Counter(data)
+    return -sum(c / n * math.log2(c / n) for c in counts.values())
+
+
+def looks_encrypted(head):
+    """True when the first bytes of a file look like cipher output: no file
+    signature and close to random. None when there are too few bytes to
+    tell (an empty or tiny file)."""
+    n = len(head)
+    if n < 48:
+        return None
+    if identify(head)[0] or any(head.startswith(m) for m in _NOT_ATTACK_MAGIC):
+        return False
+    if len(head) >= 4 and head[2:4] == b'\r\n' and head[:2] != b'\r\n':
+        return False  # Python bytecode (.pyc) header
+    # Skip where a header tag would be, then compare with what random bytes
+    # of this length would give: about 8 bits for a few kilobytes, less for
+    # a short file, where text stays near 4.5 either way.
+    body = head[min(32, n // 4):]
+    m = len(body)
+    return byte_entropy(body) >= min(7.2, math.log2(m) - 1.0)
+
+
+def _read_head(path, n=EXT_LEARN_HEAD):
+    try:
+        with open(long_path(path), 'rb') as fh:
+            return fh.read(n)
+    except OSError:
+        return None
+
+
+def _split_suffix(name):
+    """(suffix, inner extension) of a name like a.txt.X, or (None, None)."""
+    dot = name.rfind('.')
+    if dot <= 0:
+        return (None, None)
+    suffix = name[dot:].lower()
+    if not _SUFFIX_SHAPE.match(suffix) or suffix[1:].isdigit():
+        return (None, None)
+    stem = name[:dot]
+    dot2 = stem.rfind('.')
+    if dot2 <= 0:
+        return (None, None)
+    inner = stem[dot2 + 1:].lower()
+    if not _INNER_SHAPE.match(inner) or inner.isdigit():
+        return (None, None)
+    return (suffix, inner)
+
+
+class ExtensionLearner(object):
+    """Watches every file name during a walk and, at the end, says which
+    trailing suffixes are an attack's extension. Only names with two
+    extensions are kept, and at most EXT_LEARN_PATH_CAP of them; a learned
+    suffix whose list was cut short is found again by a second walk."""
+
+    def __init__(self, cap=EXT_LEARN_PATH_CAP):
+        self.inner = collections.defaultdict(set)
+        self.paths = collections.defaultdict(list)
+        self.count = collections.Counter()
+        self.cap = cap
+        self.stored = 0
+        self.truncated = set()
+
+    def observe(self, path, name):
+        suffix, inner = _split_suffix(name)
+        if suffix is None or suffix in EXTS:
+            return
+        self.inner[suffix].add(inner)
+        self.count[suffix] += 1
+        if self.stored < self.cap:
+            self.paths[suffix].append(path)
+            self.stored += 1
+        else:
+            self.truncated.add(suffix)
+
+    def judge(self, suffix):
+        """LearnedExtension when the files under suffix are an attack's
+        output, else None."""
+        inner = self.inner.get(suffix, ())
+        if len(inner) < EXT_LEARN_MIN_INNER:
+            return None
+        paths = self.paths.get(suffix, [])
+        if not paths:
+            return None
+        step = max(1, len(paths) // EXT_LEARN_SAMPLE)
+        sample = paths[::step][:EXT_LEARN_SAMPLE]
+        decided = passed = originals = 0
+        for p in sample:
+            if os.path.exists(long_path(p[:-len(suffix)])):
+                originals += 1
+            head = _read_head(p)
+            verdict = None if head is None else looks_encrypted(head)
+            if verdict is None:
+                continue
+            decided += 1
+            passed += bool(verdict)
+        if decided < EXT_LEARN_MIN_DECIDED or passed < EXT_LEARN_PASS * decided:
+            return None
+        if originals >= EXT_LEARN_ORIGINALS * len(sample):
+            return None
+        return LearnedExtension(suffix, self.count[suffix], tuple(sorted(inner)), decided, passed)
+
+    def learned(self):
+        out = [self.judge(s) for s in sorted(self.inner)]
+        return [x for x in out if x is not None]
+
+
+def _walk_names(root, recursive=True, prune=False, first_level_prune=False):
+    walk_root = long_path(root) if WINDOWS else root
+    walked = 0
+    for dirpath, dirnames, filenames in os.walk(walk_root, topdown=True, onerror=lambda e: None, followlinks=False):
+        walked += 1
+        if prune:
+            skip = PRUNE_DIRS | PRUNE_ROOT_DIRS if walked == 1 and first_level_prune else PRUNE_DIRS
+            dirnames[:] = [d for d in dirnames if d.lower() not in skip]
+        if not recursive:
+            dirnames[:] = []
+        yield dirpath, filenames
+
+
+def learn_extensions(root, recursive=True):
+    """The attack extensions in the tree under root (nothing is changed or
+    registered). For reports and tests; collect() and the whole-machine
+    search learn as they walk."""
+    learner = ExtensionLearner()
+    for dirpath, filenames in _walk_names(root, recursive):
+        for name in filenames:
+            learner.observe(os.path.join(dirpath, name), name)
+    return learner.learned()
+
+
+def _take_learned(learner, found, rewalk):
+    """Register what learner learned and add its files to found. rewalk(),
+    called when a learned suffix's list was cut short, returns every file
+    under the now-known extensions."""
+    learned = learner.learned()
+    LAST_SCAN['learned'] = learned
+    if not learned:
+        return found
+    for l in learned:
+        register_extension(l.suffix)
+    if any(l.suffix in learner.truncated for l in learned):
+        return rewalk()
+    out = set(found)
+    for l in learned:
+        out.update(plain_path(p) for p in learner.paths[l.suffix])
+    return sorted(out)
+
+
+def walk_for_encrypted(roots, prune=True, progress=True, limit=None, learn=None):
+    learn = LEARN_EXTENSIONS if learn is None else learn
+    learner = ExtensionLearner() if learn else None
+    LAST_SCAN['learned'] = []
     found = []
     seen_dirs = 0
     t0 = time.time()
@@ -2895,25 +3085,42 @@ def walk_for_encrypted(roots, prune=True, progress=True, limit=None):
                             if progress:
                                 STATUS.live_done()
                             return sorted(found)
+                    elif learner is not None:
+                        learner.observe(os.path.join(dirpath, name), name)
                 if progress and seen_dirs % 400 == 0:
                     STATUS.live('Still looking: %s folders checked, %s encrypted files found so far, %s elapsed' % (fmt_count(seen_dirs), fmt_count(len(found)), fmt_elapsed(time.time() - t0)))
             if walked or attempt == root:
                 break
     if progress:
         STATUS.live_done()
+    if learner is not None:
+        found = _take_learned(learner, found, lambda: walk_for_encrypted(roots, prune, progress, limit, learn=False))
+        if limit:
+            found = found[:limit]
     return sorted(found)
 
-def collect(root, recursive):
+
+def collect(root, recursive, learn=None):
+    learn = LEARN_EXTENSIONS if learn is None else learn
+    LAST_SCAN['learned'] = []
     if os.path.isfile(root):
-        return [os.path.abspath(root)] if is_encrypted_name(root) else []
+        if is_encrypted_name(root):
+            return [os.path.abspath(root)]
+        # A single file named by hand: taken when it starts with a known
+        # header tag, since one file is not enough to learn an extension.
+        head = _read_head(root, 64)
+        return [os.path.abspath(root)] if head and gcm_layout(head) else []
     out = []
-    walk_root = long_path(root) if WINDOWS else root
-    for dirpath, dirnames, filenames in os.walk(walk_root, onerror=lambda e: None):
+    learner = ExtensionLearner() if learn else None
+    for dirpath, filenames in _walk_names(root, recursive):
         for name in filenames:
+            full = plain_path(os.path.abspath(os.path.join(dirpath, name)))
             if is_encrypted_name(name):
-                out.append(plain_path(os.path.abspath(os.path.join(dirpath, name))))
-        if not recursive:
-            dirnames[:] = []
+                out.append(full)
+            elif learner is not None:
+                learner.observe(full, name)
+    if learner is not None:
+        out = _take_learned(learner, out, lambda: collect(root, recursive, learn=False))
     return sorted(out)
 
 class BoundedSeen(object):
