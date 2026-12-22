@@ -282,7 +282,7 @@ class OnDeviceV2(Base):
 
     def test_brute_same_as_cpu(self):
         from test_micro_v2 import FAST_ITERS, make_v2, gif
-        with mock.patch.object(unmicro, 'V2_KDF_ITERS', FAST_ITERS):
+        with unmicro.patch_format('MICRO_V2', rounds=FAST_ITERS):
             path = self.p('a.gif.cryptedmicro')
             make_v2(path, 'cab', gif(5001))
             plan = unmicro.gcm_brute_tiers('abc', 1, 3)

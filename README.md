@@ -8,7 +8,10 @@ https://throne.com/rho-9-official
 # unmicro
 
 Free decryptor for files encrypted by the **Dev7 / Micro** ransomware family,
-the ones renamed to `.cryptedmicro`, and the newer builds' `.crpyted` (sic).
+the ones renamed to `.cryptedmicro`, the newer builds' `.crpyted` (sic) and
+`.dev7gang`, and the LarpStealer spinoff's `.yuli`. Since 5.3 it also copes
+with builds it has not seen before, and key settings are data (`formats.json`),
+so a new build of the bot needs a data update, not a release.
 
 > **Warning: 5.0 is experimental and may contain bugs.** It is the first
 > release as one program (the window with the engine built in).
@@ -694,6 +697,47 @@ keys a second. The GPU stretches the next part of each batch while the CPU
 checks the tags of the last, so the tag checks cost almost nothing. The time for each length is printed
 as the search reaches it, from the speed measured on this machine.
 
+### Formats as data (5.3)
+
+unmicro recognises the builds it knows, and copes with many it has not seen
+before, from the files themselves. You do not need to tell it which build hit
+you or what the files were renamed to; point it at the folder or the drive.
+
+**Key settings are data.** They live in `formats.json`, which ships with the
+release and is built into the program. Each entry is:
+
+```json
+{
+  "name": "MCRV3XK9",
+  "tag": "MCRV3XK9",
+  "salt_len": 16,
+  "iv_len": 12,
+  "key_len": 32,
+  "kdf": {"type": "pbkdf2", "hash": "sha512", "rounds": 1000000, "salt": "append:8f3a...b0"},
+  "extensions": [".dev7gang"],
+  "bot": "Dev7 (newest build)"
+}
+```
+
+`kdf` is either PBKDF2 (`hash`, `rounds`, and `salt`: `stored`, `xor:HEX`,
+`fixed:HEX`, `append:HEX` or `prepend:HEX`) or `{"type": "digest", "hash":
+"sha256"}`, a plain hash of the typed key. `tag_hex` takes the place of `tag`
+for a tag that is not printable. When Rho-9 publishes an updated copy, put it
+next to the program, or pass it with `--formats FILE`; an entry with the same
+tag replaces the shipped one. A file that cannot be used is refused with the
+entry and the field named, and nothing changes. `--list-formats` shows what a
+run would use.
+
+**Files it cannot place yet** are set aside, never changed, and listed in
+`unknown-format-files.txt`. Send one of them, and the name of the bot that
+encrypted it, to recon@rho-9.com. When the program works out settings for a
+build by itself during a run, `--save-formats FILE` keeps them for next time.
+
+**Short keys on some formats** are cheap to search. With `--gcm-brute`,
+`--brute` or `--dumb-brute` those get every key from `--min-len` to
+`--max-len` over `--charset`, on every core, or on the graphics card with
+`--gpu`. It asks before a length that would take more than an hour.
+
 ---
 
 ## How well it works
@@ -727,6 +771,9 @@ These are real and are not regressions:
 ---
 
 ## What's new
+
+- **5.3.** Support for more builds, and key settings as data in
+  `formats.json`. See "Formats as data" above.
 
 - **The GPU from the downloads (5.1.1).** `--gpu` and the window's "Use the
   graphics card" now work in the downloads, using the OpenCL that comes with
@@ -906,7 +953,11 @@ The engine's options, after `--cli` (or after `python3 unmicro.py`):
 | (no options) | open the interactive menu on a terminal. With `--no-ui`: search every drive, try every route, write to `./unmicro-recovered` |
 | `--no-ui` | skip the menu. Also set by `UNMICRO_NO_UI=1` |
 | `--license KEY` | this build's license key. Also read from `UNMICRO_LICENSE`, else prompted |
-| `--self-test` | sealed-blob integrity + AES back end check. Does not need a license |
+| `--self-test` | sealed-blob integrity, AES back end and formats data check. Does not need a license |
+| `--formats FILE` | read AES-GCM formats from FILE (tag, stored salt, key settings); repeatable. A `formats.json` next to the program is read too |
+| `--save-formats FILE` | write formats learned from the files in this run to FILE |
+| `--list-formats` | print the formats a run would use, and exit. Does not need a license |
+| `--no-learn` | only look for the extensions the formats name |
 | `--list-keys` | print the recovered operator keys this build knows about. Needs a license |
 | `--auto` | search every drive and user location for encrypted files |
 | `--brute` | sweep generated candidates when the recovered keys do not fit |
