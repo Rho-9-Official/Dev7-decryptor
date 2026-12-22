@@ -38,6 +38,9 @@ from . import __version__ as APP_VERSION  # noqa: E402
 WINDOWS = os.name == 'nt'
 MACOS = sys.platform == 'darwin'
 EXT = '.cryptedmicro'
+# Used only when the engine cannot be imported. Otherwise the extensions come
+# from the engine's formats data, and new ones are learned from the files
+# (see encrypted_exts() and find_encrypted()).
 EXTS = (EXT, '.crpyted')
 LICENSE_ENV = 'UNMICRO_LICENSE'
 CONTACT = 'recon@rho-9.com'
@@ -87,6 +90,38 @@ def builtin_available():
         return importlib.util.find_spec('unmicro') is not None
     except Exception:
         return False
+
+
+_ENGINE = []
+
+
+def engine():
+    """The built-in engine module, with the formats data loaded (a
+    formats.json next to the program included), or None."""
+    if not _ENGINE:
+        mod = None
+        if builtin_available():
+            try:
+                import unmicro as mod
+                try:
+                    mod.load_formats(next_to_program=True)
+                except Exception:
+                    pass
+            except Exception:
+                mod = None
+        _ENGINE.append(mod)
+    return _ENGINE[0]
+
+
+def encrypted_exts():
+    """The extensions the formats data names, plus any learned in this
+    session; the old pair if the engine is not available."""
+    eng = engine()
+    return tuple(eng.EXTS) if eng is not None else EXTS
+
+
+def is_encrypted_path(path):
+    return path.lower().endswith(encrypted_exts())
 
 
 def self_cmd():
@@ -566,7 +601,13 @@ def quote_arg(s):
 
 
 def find_encrypted(paths, recursive=True, cancel=None, limit=200000):
-    """Yield (path, size) for .cryptedmicro and .crpyted files under paths."""
+    """Yield (path, size) for encrypted files under paths: those with an
+    extension the formats data names, then those under an extension learned
+    from the files (the engine's ExtensionLearner, the same test the engine
+    applies)."""
+    eng = engine()
+    exts = encrypted_exts()
+    learner = eng.ExtensionLearner() if eng is not None else None
     seen = 0
     for p in paths:
         if os.path.isfile(p):
@@ -581,8 +622,8 @@ def find_encrypted(paths, recursive=True, cancel=None, limit=200000):
             if not recursive:
                 dirs[:] = []
             for f in files:
-                if f.lower().endswith(EXTS):
-                    fp = os.path.join(root, f)
+                fp = os.path.join(root, f)
+                if f.lower().endswith(exts):
                     try:
                         yield (fp, os.path.getsize(fp))
                     except OSError:
@@ -590,6 +631,42 @@ def find_encrypted(paths, recursive=True, cancel=None, limit=200000):
                     seen += 1
                     if seen >= limit:
                         return
+                elif learner is not None:
+                    learner.observe(fp, f)
+    if learner is None:
+        return
+    for learned in learner.learned():
+        eng.register_extension(learned.suffix)
+        fps = learner.paths[learned.suffix]
+        rewalk = getattr(learner, 'needs_rewalk', None)
+        if rewalk is not None and rewalk(learned.suffix):
+            # names the walk could not keep (hosts.X, a list cut short): look again for this suffix
+            fps = _walk_suffix(paths, learned.suffix, recursive, cancel)
+        for fp in fps:
+            if cancel is not None and cancel.is_set():
+                return
+            try:
+                yield (fp, os.path.getsize(fp))
+            except OSError:
+                continue
+            seen += 1
+            if seen >= limit:
+                return
+
+
+def _walk_suffix(paths, suffix, recursive=True, cancel=None):
+    """Every file under paths whose name ends in suffix (any case)."""
+    for p in paths:
+        if os.path.isfile(p):
+            continue
+        for root, dirs, files in os.walk(p):
+            if cancel is not None and cancel.is_set():
+                return
+            if not recursive:
+                dirs[:] = []
+            for f in files:
+                if f.lower().endswith(suffix):
+                    yield os.path.join(root, f)
 
 
 def guess_format(size, path=None):
@@ -597,7 +674,15 @@ def guess_format(size, path=None):
     read too, since a tagged (MICRO_V2, FLDATAV1) file can be any length."""
     if size == 0:
         return 'empty (damaged)'
-    if path is not None and size >= 8:
+    eng = engine() if path is not None else None
+    if eng is not None:
+        try:
+            fmt = eng.tagged_layout(path)
+        except Exception:
+            fmt = None
+        if fmt is not None:
+            return ('%s (AES-GCM)' % fmt.name) if size >= fmt.min_len else 'too short (damaged)'
+    elif path is not None and size >= 8:
         try:
             with open(path, 'rb') as fh:
                 tag = fh.read(8)
@@ -622,7 +707,7 @@ RE_PLAIN_PROGRESS = re.compile(r'^Still searching.*?: ([\d,]+) keys? tried, ([\d
 RE_TIER = re.compile(r'^\s*(GCM )?tier (.+?)\s+(\d+) candidates\s+(HIT|no hit)')
 RE_FOUND = re.compile(r"^FOUND A KEY: '(.*)'\. It opens (\d+) of (\d+) files")
 RE_RESULT = re.compile(r'^RESULT: (.+)$')
-RE_COUNT = re.compile(r'^\s+(Recovered and checked|Damaged \(not a key issue\)|Still locked \(need a key\)|Had a problem)[ .]*\s(\d[\d,]*)')
+RE_COUNT = re.compile(r'^\s+(Recovered and checked|Damaged \(not a key issue\)|Still locked \(need a key\)|Had a problem|Format not known yet)[ .]*\s(\d[\d,]*)')
 RE_CORES = re.compile(r'^Using (\d+) core')
 RE_GATE = re.compile(r'Keep going into (\d+)-character keys\? \[y/N\]\s*$')
 RE_GATE_TEXT = re.compile(r"^machine's speed that is roughly (.+?), and each step")

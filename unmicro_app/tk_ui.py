@@ -852,7 +852,7 @@ def run_gui():
     def add_sc():
         for p in filedialog.askopenfilenames(parent=root) or ():
             p = os.path.normpath(p)
-            if p.lower().endswith(EXTS):
+            if is_encrypted_path(p):
                 message('Not an encrypted file', 'That file is encrypted. Memory dumps must be unencrypted; skipping it.', 'danger')
                 continue
             if p not in lists['scavenge']:

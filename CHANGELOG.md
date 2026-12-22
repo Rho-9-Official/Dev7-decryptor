@@ -2,6 +2,19 @@
 
 All notable changes to unmicro, the Dev7 / Micro (`.cryptedmicro`) decryptor.
 
+## 5.3.1
+
+### Fixed
+- Fixes and improvements.
+
+## 5.3.0
+
+### Added
+- Support for more builds.
+- Key settings as data: `formats.json`, with `--formats`, `--save-formats`,
+  `--list-formats` and `--no-learn`. See the README.
+- Faster searching where the format allows it.
+
 ## 5.2.1
 
 ### Changed

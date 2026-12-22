@@ -48,7 +48,7 @@ class V2Base(Base):
     def setUp(self):
         Base.setUp(self)
         unmicro._V2_HEAD_CACHE.clear()
-        patch = mock.patch.object(unmicro, 'V2_KDF_ITERS', FAST_ITERS)
+        patch = unmicro.patch_format('MICRO_V2', rounds=FAST_ITERS)
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -129,7 +129,7 @@ class Format(V2Base):
         self.assertEqual(remaining, [])
 
     def test_real_parameters(self):
-        with mock.patch.object(unmicro, 'V2_KDF_ITERS', 750000):
+        with unmicro.patch_format('MICRO_V2', rounds=750000):
             pt = gif(3001)
             path = self.p('real.gif.cryptedmicro')
             make_v2(path, KEY, pt, iters=750000)
@@ -246,7 +246,7 @@ class EndToEnd(V2Base):
         self.v2('other.gif.cryptedmicro')
         code, out = self.run_main('--in', self.dir, '--key', KEY, '--verbose')
         self.assertEqual(code, 0, out)
-        self.assertIn('tagged MICRO_V2', out)
+        self.assertIn('in format MICRO_V2', out)   # 5.3 names the format from the data
         self.assertNotIn('older version of the attack', out)
         self.assertEqual(self.recovered(), ['angel.gif', 'other.gif'])
         with open(os.path.join(self.out, [r for r, _, fs in os.walk(self.out) if 'angel.gif' in fs][0], 'angel.gif'), 'rb') as fh:
